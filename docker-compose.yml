@@ -18,7 +18,7 @@ services:
 
   backend:
     restart: unless-stopped
-    build: ./backend
+    image: ghcr.io/ryvolodya/checkflow-backend:${CHECKFLOW_TAG:-latest}
     environment:
       DATABASE_URL: postgresql://checkflow:checkflow@db:5432/checkflow?schema=public
       JWT_SECRET: change-this-secret-in-production
@@ -39,7 +39,7 @@ services:
 
   frontend:
     restart: unless-stopped
-    build: ./frontend
+    image: ghcr.io/ryvolodya/checkflow-frontend:${CHECKFLOW_TAG:-latest}
     depends_on:
       - backend
     ports:

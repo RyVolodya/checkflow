@@ -212,3 +212,57 @@ main>header{height:68px;background:color-mix(in srgb,var(--surface) 88%,transpar
 .item-comment-editor.editing textarea{flex-basis:100%;min-height:72px;resize:vertical}
 .item-comment-display{display:flex;gap:7px;align-items:flex-start;margin-top:9px;padding:9px 11px;border-radius:9px;background:var(--surface2);color:var(--text);font-size:12px;white-space:pre-wrap}
 .item-comment-display svg{width:15px;height:15px;flex:none;color:var(--muted)}
+
+/* v0.10.18: fixed time-axis and planned / actual event markers */
+.timeline-wrap{overflow-x:auto}
+.timeline-wrap .line-chart{min-width:860px;height:330px;overflow:visible}
+.chart-time-grid{stroke:var(--line);stroke-width:.7;stroke-dasharray:3 5;opacity:.65}
+.chart-axis-text{fill:var(--muted);font-size:10px}
+.chart-now-line{stroke:var(--accent);stroke-width:2;stroke-dasharray:6 4;vector-effect:non-scaling-stroke}
+.chart-now-label{fill:var(--accent);font-size:12px;font-weight:700}
+.timeline-planned{fill:#9299a4;stroke:var(--surface);stroke-width:2}
+.timeline-done{fill:#22a46c;stroke:var(--surface);stroke-width:2}
+.timeline-late{fill:#dc4757;stroke:var(--surface);stroke-width:2}
+.legend-planned{background:#9299a4}
+
+.timeline-line-planned,.timeline-line-done,.timeline-line-late{fill:none;stroke-width:2.2;stroke-linejoin:round;stroke-linecap:round;vector-effect:non-scaling-stroke}
+.timeline-line-planned{stroke:#9299a4}
+.timeline-line-done{stroke:#22a46c}
+.timeline-line-late{stroke:#dc4757}
+
+/* v0.10.19: full-width responsive chart */
+.efficiency-chart.modern-chart-panel{width:100%;max-width:none;min-width:0;box-sizing:border-box;grid-column:1/-1}
+.efficiency-chart .timeline-wrap{width:100%;max-width:100%;overflow-x:auto}
+.efficiency-chart .line-chart{display:block;width:100%;height:auto;min-width:720px;max-width:none}
+@media(max-width:760px){.efficiency-chart .line-chart{min-width:760px}.efficiency-filters{flex-wrap:wrap}}
+/* Fixed Kanban columns with compact collapsed cards and independent expanded scrolling */
+.kanban-board-fixed{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));width:100%;max-width:100%;overflow:visible;gap:8px;align-items:start}
+.kanban-board-fixed .kanban-column{min-width:0;max-width:100%;display:flex;flex-direction:column;overflow:hidden}
+.kanban-board-fixed .kanban-column.kanban-collapsed .kanban-scroll{overflow:hidden;max-height:none}
+.kanban-board-fixed .kanban-column.kanban-expanded .kanban-scroll{max-height:calc(100vh - 310px);min-height:180px;overflow-y:auto;overflow-x:hidden}
+.kanban-board-fixed .kanban-column.kanban-collapsed .check-card{padding:7px!important;min-height:0!important}
+.kanban-board-fixed .kanban-column.kanban-collapsed .check-card p,.kanban-board-fixed .kanban-column.kanban-collapsed .check-card .card-description,.kanban-board-fixed .kanban-column.kanban-collapsed .check-card .card-footer{display:none!important}
+.kanban-board-fixed .kanban-column.kanban-collapsed .check-card h3{font-size:12px;line-height:1.25;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;margin:2px 0}
+.kanban-column-footer{padding:8px 2px;text-align:center;flex-shrink:0}
+.kanban-column-footer button{width:100%;font-size:12px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--text);padding:7px}
+@media(max-width:760px){.kanban-board-fixed{display:flex;overflow-x:auto;scroll-snap-type:x mandatory}.kanban-board-fixed .kanban-column{flex:0 0 min(82vw,320px);min-width:min(82vw,320px)}}
+
+/* v0.10.20: two full-height cards per collapsed column, same presentation as In Progress */
+.kanban-board-fixed .kanban-column.kanban-collapsed .check-card{padding:16px!important;min-height:0!important}
+.kanban-board-fixed .kanban-column.kanban-collapsed .check-card p,
+.kanban-board-fixed .kanban-column.kanban-collapsed .check-card .card-description,
+.kanban-board-fixed .kanban-column.kanban-collapsed .check-card .card-footer{display:-webkit-box!important}
+.kanban-board-fixed .kanban-column.kanban-collapsed .check-card h3{font-size:14px;line-height:1.35;display:block;overflow:visible;margin:14px 0 6px}
+
+/* v0.10.23 Work search */
+.work-search{display:flex;gap:8px;align-items:center;margin:12px 0}
+.work-search input{width:min(100%,520px);min-width:0;padding:10px 12px;border:1px solid var(--line);border-radius:9px;background:var(--surface);color:var(--text)}
+.work-search button{padding:9px 12px;border:1px solid var(--line);border-radius:9px;background:var(--surface);color:var(--text)}
+
+/* v0.10.25: search and sorting share one responsive toolbar */
+.work-toolbar{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;margin:12px 0}
+.work-toolbar .work-search{display:flex;align-items:center;gap:8px;flex:1 1 280px;min-width:0;margin:0}
+.work-toolbar .work-search input{width:100%;max-width:560px;flex:1 1 auto}
+.work-toolbar .sort-row{margin:0;flex:0 1 auto}
+.work-toolbar .sort-row label{display:flex;align-items:center;gap:8px}
+@media(max-width:600px){.work-toolbar{align-items:stretch}.work-toolbar .work-search,.work-toolbar .sort-row{flex:1 1 100%}.work-toolbar .sort-row select{max-width:100%}}
