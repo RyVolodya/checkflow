@@ -294,7 +294,7 @@ async function ensureBootstrapUser() {
   await prisma.user.create({ data:{username,name:"Manager",passwordHash,position:"Administrator",role:Role.ADMIN,mustChangePassword:true} });
 }
 
-app.get("/api/health", (_req,res)=>res.json({ok:true,version:"0.10.28",telegramConfigured:!!telegramToken}));
+app.get("/api/health", (_req,res)=>res.json({ok:true,version:"0.10.29",telegramConfigured:!!telegramToken}));
 
 app.post("/api/auth/login", async (req,res)=>{
   const parsed=z.object({username:z.string().trim().min(1),password:z.string().min(1)}).safeParse(req.body);
@@ -415,7 +415,7 @@ app.get("/api/checklists/:id",auth,async(req,res)=>{
 
 async function validTaskCategory(id:string|null|undefined){return !id || !!await prisma.taskCategory.findUnique({where:{id},select:{id:true}})}
 app.get("/api/task-categories",auth,allow(Role.ADMIN,Role.MANAGER),async(_req,res)=>{
-  res.json(await prisma.taskCategory.findMany({orderBy:{name:"asc"},select:{id:true,name:true}}));
+  res.json(await prisma.taskCategory.findMany({orderBy:{name:"asc"},select:{id:true,name:true,_count:{select:{works:true,templates:true}}}}));
 });
 app.post("/api/task-categories",auth,allow(Role.ADMIN,Role.MANAGER),async(req,res)=>{
   const parsed=z.object({name:z.string().trim().min(1).max(120)}).safeParse(req.body);
@@ -424,6 +424,30 @@ app.post("/api/task-categories",auth,allow(Role.ADMIN,Role.MANAGER),async(req,re
   const normalizedName=name.toLowerCase();
   const row=await prisma.taskCategory.upsert({where:{normalizedName},update:{},create:{name,normalizedName},select:{id:true,name:true}});
   res.json(row);
+});
+
+app.patch("/api/task-categories/:id",auth,allow(Role.ADMIN,Role.MANAGER),async(req,res)=>{
+  const parsed=z.object({name:z.string().trim().min(1).max(120)}).safeParse(req.body);
+  if(!parsed.success)return res.status(400).json({error:"Invalid task category name"});
+  const name=parsed.data.name.normalize("NFC").replace(/\s+/g," ");
+  try{const row=await prisma.taskCategory.update({where:{id:routeParam(req.params.id)},data:{name,normalizedName:name.toLowerCase()},select:{id:true,name:true}});res.json(row)}catch(e:any){if(e.code==="P2002")return res.status(409).json({error:"Task type already exists"});if(e.code==="P2025")return res.status(404).json({error:"Task type not found"});throw e;}
+});
+app.delete("/api/task-categories/:id",auth,allow(Role.ADMIN,Role.MANAGER),async(req,res)=>{
+  try{
+    const result=await prisma.$transaction(async(tx)=>{
+      const id=routeParam(req.params.id);
+      // Lock the referenced row so concurrent foreign-key assignments cannot slip past the usage check.
+      const locked=await tx.$queryRaw<{id:string}[]>`SELECT id FROM "TaskCategory" WHERE id = ${id} FOR UPDATE`;
+      if(!locked.length)return "missing";
+      const works=await tx.checklist.count({where:{taskCategoryId:id}});
+      const templates=await tx.workTemplate.count({where:{taskCategoryId:id}});
+      if(works+templates>0)return "used";
+      await tx.taskCategory.delete({where:{id}});return "deleted";
+    });
+    if(result==="missing")return res.status(404).json({error:"Task type not found"});
+    if(result==="used")return res.status(409).json({error:"Task type is in use"});
+    res.json({ok:true});
+  }catch(e:any){if(e.code==="P2003")return res.status(409).json({error:"Task type is in use"});if(e.code==="P2025")return res.status(404).json({error:"Task type not found"});throw e;}
 });
 
 const workSchema=z.object({
@@ -749,4 +773,4 @@ app.post("/api/templates/from-checklist/:id",auth,allow(Role.ADMIN,Role.MANAGER)
 });
 
 app.use((err:any,_req:express.Request,res:express.Response,_next:express.NextFunction)=>{console.error(err);res.status(500).json({error:"Internal server error"});});
-ensureBootstrapUser().then(ensureAssignments).then(ensurePostponeAuditComments).then(()=>{app.listen(port,"0.0.0.0",()=>console.log(`CheckFlow API v0.10.28 on :${port}`));void runDeadlineNotifications();setInterval(()=>void runDeadlineNotifications(),60*60*1000)}).catch(e=>{console.error(e);process.exit(1)});
+ensureBootstrapUser().then(ensureAssignments).then(ensurePostponeAuditComments).then(()=>{app.listen(port,"0.0.0.0",()=>console.log(`CheckFlow API v0.10.29 on :${port}`));void runDeadlineNotifications();setInterval(()=>void runDeadlineNotifications(),60*60*1000)}).catch(e=>{console.error(e);process.exit(1)});
