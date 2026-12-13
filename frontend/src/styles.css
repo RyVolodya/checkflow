@@ -279,3 +279,51 @@ main>header{height:68px;background:color-mix(in srgb,var(--surface) 88%,transpar
 .reports-page{display:grid;gap:18px;min-width:0}.reports-page h2{margin:0 0 8px;font-size:19px}.report-filter-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:14px;align-items:end}.report-filter-grid label{display:grid;gap:6px;font-weight:600;font-size:13px}.report-filter-grid input,.report-filter-grid select{width:100%;min-width:0;background:var(--surface);color:var(--text);border:1px solid var(--line);border-radius:9px;padding:10px}.report-search,.report-actions button{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:40px}.report-result-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.report-actions{display:flex;gap:8px;flex-wrap:wrap}.report-summary{font-size:12px;line-height:1.6}.report-counts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:16px 0}.report-counts>div{display:grid;gap:5px;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--surface2)}.report-counts span{font-size:12px;color:var(--muted)}.report-counts b{font-size:21px}.report-table-wrap{overflow:auto;max-width:100%}.report-table{width:100%;border-collapse:collapse;font-size:13px;min-width:860px}.report-table th,.report-table td{padding:11px 9px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top;overflow-wrap:anywhere;white-space:pre-wrap}.report-table th{background:var(--surface2);font-weight:650}.report-status{display:inline-block;border-radius:7px;padding:4px 7px;background:var(--surface2);white-space:nowrap}.report-status.completed{background:var(--accent2);color:var(--accent)}.report-status.postponed{color:var(--warn)}.report-status.not_completed{color:var(--danger)}.report-result{min-width:0}.report-result .secondary{color:var(--text);background:var(--surface);border:1px solid var(--line);border-radius:9px;padding:9px 13px}.report-actions button:disabled{opacity:.5;cursor:not-allowed}
 @media(max-width:600px){.report-counts{grid-template-columns:repeat(2,minmax(0,1fr))}.report-filter-grid{grid-template-columns:1fr}.report-actions{width:100%}.report-actions button{flex:1}}
 @media print{body:has(.reports-page){background:white!important;color:black!important}body:has(.reports-page) .app-shell{display:block!important}body:has(.reports-page) .sidebar,body:has(.reports-page) header,body:has(.reports-page) .report-controls{display:none!important}body:has(.reports-page) .content{padding:0!important;max-width:none!important}body:has(.reports-page) .report-result{padding:0!important;border:0!important;box-shadow:none!important;background:white!important;color:black!important}body:has(.reports-page) .report-table-wrap{overflow:visible!important}body:has(.reports-page) .report-table{min-width:0!important;width:100%!important;font-size:9pt}body:has(.reports-page) .report-table th,body:has(.reports-page) .report-table td{color:black!important;background:white!important;border:1px solid #888!important;padding:5px!important}body:has(.reports-page) .report-table thead{display:table-header-group}body:has(.reports-page) .report-table tr{break-inside:avoid}body:has(.reports-page) .report-counts>div,body:has(.reports-page) .report-status{background:white!important;color:black!important}body:has(.reports-page) .muted{color:#333!important}}
+
+/* Shared button system: fallback for every native button, without overriding
+   existing navigation, segmented controls, icon sizes or contextual layout. */
+:where(button) {
+  appearance: none;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--text);
+  padding: 9px 13px;
+  min-width: 0;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.35;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  transition: background-color .15s, border-color .15s, color .15s, box-shadow .15s;
+}
+:where(button) > svg { flex-shrink: 0; }
+:where(button:not(:disabled)):hover { filter: brightness(1.04); }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+button:disabled { cursor: not-allowed; opacity: .5; filter: none; }
+button.primary { color: var(--surface); background: var(--accent); border-color: transparent; }
+button.primary:hover:not(:disabled) { background: color-mix(in srgb,var(--accent) 88%,var(--text)); }
+button.secondary:hover:not(:disabled), button.settings-secondary:hover:not(:disabled), button.icon:hover:not(:disabled) {
+  background: var(--surface2); border-color: color-mix(in srgb,var(--accent) 45%,var(--line));
+}
+button.danger-btn, button.settings-delete, button.danger-icon {
+  color: var(--danger); border-color: color-mix(in srgb,var(--danger) 35%,var(--line));
+}
+button.danger-btn:hover:not(:disabled), button.settings-delete:hover:not(:disabled), button.danger-icon:hover:not(:disabled) {
+  background: color-mix(in srgb,var(--danger) 12%,var(--surface));
+}
+button.cf-picker-option { text-align:left; justify-content:flex-start; white-space:normal; overflow-wrap:anywhere; }
+.customer-results { display:grid; gap:6px; }
+.customer-results > button.cf-picker-option { width:100%; background:var(--surface); border:1px solid var(--line); padding:9px 12px; }
+.customer-results > button.cf-picker-option:hover:not(:disabled), .person-picker > button.cf-picker-option:hover:not(:disabled) { background:var(--accent2); border-color:var(--accent); }
+button.cf-chip-remove { border:0; background:transparent; color:var(--muted); border-radius:5px; padding:3px; }
+button.cf-chip-remove:hover:not(:disabled) { color:var(--danger); background:var(--surface2); }
+.customer-actions > button, .task-category-actions > button { min-height:36px; }
+.customer-picker { border-color:var(--line); }
+@media(max-width:600px) {
+  .customer-actions > button, .task-category-actions > button { flex:1 1 auto; min-height:40px; }
+}
+@media(prefers-reduced-motion:reduce) { button { transition:none; } }
