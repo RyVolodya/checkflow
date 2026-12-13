@@ -302,7 +302,7 @@ async function ensureBootstrapUser() {
   await prisma.user.create({ data:{username,name:"Manager",passwordHash,position:"Administrator",role:Role.ADMIN,mustChangePassword:true} });
 }
 
-app.get("/api/health", (_req,res)=>res.json({ok:true,version:"0.10.34",telegramConfigured:!!telegramToken}));
+app.get("/api/health", (_req,res)=>res.json({ok:true,version:"0.10.35",telegramConfigured:!!telegramToken}));
 
 app.post("/api/auth/login", async (req,res)=>{
   const parsed=z.object({username:z.string().trim().min(1),password:z.string().min(1)}).safeParse(req.body);
@@ -426,7 +426,7 @@ app.get("/api/reports/options",auth,allow(Role.ADMIN,Role.MANAGER),async(req,res
   res.json({people,groups});
 });
 app.get("/api/reports",auth,allow(Role.ADMIN,Role.MANAGER),async(req,res)=>{
-  const p=z.object({from:z.iso.datetime(),to:z.iso.datetime(),customerId:z.string().optional(),customerGroup:z.string().optional(),position:z.string().optional(),assigneeId:z.string().optional(),assigneeGroup:z.string().optional()}).safeParse(req.query);
+  const p=z.object({from:z.iso.datetime(),to:z.iso.datetime(),customerId:z.string().optional(),customerGroup:z.string().optional(),position:z.string().optional(),assigneeId:z.string().optional(),assigneeGroup:z.string().optional(),status:z.enum(["COMPLETED","NOT_COMPLETED","POSTPONED","SCHEDULED","DEFERRED"]).optional()}).safeParse(req.query);
   if(!p.success)return res.status(400).json({error:"Invalid report filters"});
   const f=p.data,from=new Date(f.from),to=new Date(f.to);
   if(from>=to)return res.status(400).json({error:"Invalid report date range"});
@@ -440,7 +440,7 @@ app.get("/api/reports",auth,allow(Role.ADMIN,Role.MANAGER),async(req,res)=>{
     conditions.push({OR:[{assignments:{some:{user:person}}},{assignments:{none:{}},assignee:person}]});
   }
   const rows=await prisma.checklist.findMany({where:{AND:conditions},select:{id:true,createdAt:true,type:true,title:true,description:true,status:true,customer:{select:customerSelect},assignee:{select:customerSelect},assignments:{select:{user:{select:customerSelect}},orderBy:{assignedAt:"asc"}},postponeRequests:{where:{status:PostponeStatus.APPROVED},select:{id:true},take:1}},orderBy:[{createdAt:"desc"},{id:"asc"}]});
-  res.json(rows.map(w=>({id:w.id,date:w.createdAt,type:w.type,title:w.title,description:w.description,customer:w.customer,assignees:w.assignments.length?w.assignments.map(a=>a.user):[w.assignee],status:w.status===ChecklistStatus.COMPLETED?"COMPLETED":w.status===ChecklistStatus.DEFERRED||w.postponeRequests.length?"POSTPONED":"NOT_COMPLETED"})));
+  res.json(rows.map(w=>({id:w.id,date:w.createdAt,type:w.type,title:w.title,description:w.description,customer:w.customer,assignees:w.assignments.length?w.assignments.map(a=>a.user):[w.assignee],status:w.status===ChecklistStatus.COMPLETED?"COMPLETED":w.status===ChecklistStatus.SCHEDULED?"SCHEDULED":w.status===ChecklistStatus.DEFERRED?"DEFERRED":w.postponeRequests.length?"POSTPONED":"NOT_COMPLETED"})).filter(w=>!f.status||w.status===f.status));
 });
 
 app.get("/api/checklists/:id",auth,async(req,res)=>{
@@ -826,4 +826,4 @@ app.post("/api/templates/from-checklist/:id",auth,allow(Role.ADMIN,Role.MANAGER)
 });
 
 app.use((err:any,_req:express.Request,res:express.Response,_next:express.NextFunction)=>{console.error(err);res.status(500).json({error:"Internal server error"});});
-ensureBootstrapUser().then(initializeExecutorFlags).then(ensureAssignments).then(ensurePostponeAuditComments).then(()=>{app.listen(port,"0.0.0.0",()=>console.log(`CheckFlow API v0.10.34 on :${port}`));void runDeadlineNotifications();setInterval(()=>void runDeadlineNotifications(),60*60*1000)}).catch(e=>{console.error(e);process.exit(1)});
+ensureBootstrapUser().then(initializeExecutorFlags).then(ensureAssignments).then(ensurePostponeAuditComments).then(()=>{app.listen(port,"0.0.0.0",()=>console.log(`CheckFlow API v0.10.35 on :${port}`));void runDeadlineNotifications();setInterval(()=>void runDeadlineNotifications(),60*60*1000)}).catch(e=>{console.error(e);process.exit(1)});
