@@ -327,3 +327,5 @@ button.cf-chip-remove:hover:not(:disabled) { color:var(--danger); background:var
   .customer-actions > button, .task-category-actions > button { flex:1 1 auto; min-height:40px; }
 }
 @media(prefers-reduced-motion:reduce) { button { transition:none; } }
+
+.user-tags .executor-tag{font-weight:700;color:var(--accent,#528060);border:1px solid currentColor}.executor-toggle{margin-top:8px;font-size:.85rem}

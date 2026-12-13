@@ -54,6 +54,7 @@ model User {
   username              String?            @unique
   email                 String?            @unique
   loginDisabled         Boolean            @default(false)
+  isExecutor            Boolean?
   customerWorks         Checklist[]        @relation("Customer")
   customerTemplates     WorkTemplate[]     @relation("TemplateCustomer")
   passwordHash          String
