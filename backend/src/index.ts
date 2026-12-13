@@ -7,7 +7,7 @@ import path from "path";
 import fs from "fs";
 import {randomBytes} from "crypto";
 import {
-  PrismaClient, Role, ItemStatus, ChecklistStatus, Recurrence, WorkType, PostponeStatus
+  Prisma, PrismaClient, Role, ItemStatus, ChecklistStatus, Recurrence, WorkType, PostponeStatus
 } from "@prisma/client";
 import { z } from "zod";
 
@@ -294,7 +294,7 @@ async function ensureBootstrapUser() {
   await prisma.user.create({ data:{username,name:"Manager",passwordHash,position:"Administrator",role:Role.ADMIN,mustChangePassword:true} });
 }
 
-app.get("/api/health", (_req,res)=>res.json({ok:true,version:"0.10.29",telegramConfigured:!!telegramToken}));
+app.get("/api/health", (_req,res)=>res.json({ok:true,version:"0.10.30",telegramConfigured:!!telegramToken}));
 
 app.post("/api/auth/login", async (req,res)=>{
   const parsed=z.object({username:z.string().trim().min(1),password:z.string().min(1)}).safeParse(req.body);
@@ -399,6 +399,32 @@ app.get("/api/history",auth,async(req,res)=>{
   const base=historyWhereForUser(req.user!);
   const rows=await prisma.checklist.findMany({where:{AND:[base,{OR:[{status:ChecklistStatus.COMPLETED,completedAt:{lte:cutoff}},{status:ChecklistStatus.OVERDUE,dueDate:{lte:cutoff}}]}]},include:listInclude,orderBy:[{dueDate:"desc"}]});
   res.json(rows);
+});
+
+// Reports follow the same access rules as active work and archived history.
+app.get("/api/reports/options",auth,allow(Role.ADMIN,Role.MANAGER),async(req,res)=>{
+  const ids=await visibleUserIds(req.user!);
+  const people=await prisma.user.findMany({where:ids?{id:{in:ids}}:{},select:{...customerSelect,loginDisabled:true},orderBy:{name:"asc"}});
+  const groupIds=ids===null?null:await groupIdsForUser(req.user!.id);
+  const groups=await prisma.workGroup.findMany({where:groupIds===null?{}:{id:{in:groupIds}},select:{id:true,name:true},orderBy:{name:"asc"}});
+  res.json({people,groups});
+});
+app.get("/api/reports",auth,allow(Role.ADMIN,Role.MANAGER),async(req,res)=>{
+  const p=z.object({from:z.iso.datetime(),to:z.iso.datetime(),customerId:z.string().optional(),customerGroup:z.string().optional(),position:z.string().optional(),assigneeId:z.string().optional(),assigneeGroup:z.string().optional()}).safeParse(req.query);
+  if(!p.success)return res.status(400).json({error:"Invalid report filters"});
+  const f=p.data,from=new Date(f.from),to=new Date(f.to);
+  if(from>=to)return res.status(400).json({error:"Invalid report date range"});
+  const cutoff=new Date();cutoff.setMonth(cutoff.getMonth()-1);
+  const archived:Prisma.ChecklistWhereInput={OR:[{status:ChecklistStatus.COMPLETED,completedAt:{lte:cutoff}},{status:ChecklistStatus.OVERDUE,dueDate:{lte:cutoff}}]};
+  const scope:Prisma.ChecklistWhereInput={OR:[{AND:[await checklistWhereForUser(req.user!),{NOT:archived}]},{AND:[historyWhereForUser(req.user!),archived]}]};
+  const conditions:Prisma.ChecklistWhereInput[]=[scope,{createdAt:{gte:from,lt:to}}];
+  if(f.customerId||f.customerGroup||f.position)conditions.push({customer:{is:{...(f.customerId?{id:f.customerId}:{}),...(f.customerGroup?{groups:{some:{groupId:f.customerGroup}}}:{}),...(f.position?{position:f.position}:{})}}});
+  if(f.assigneeId||f.assigneeGroup){
+    const person:Prisma.UserWhereInput={...(f.assigneeId?{id:f.assigneeId}:{}),...(f.assigneeGroup?{groups:{some:{groupId:f.assigneeGroup}}}:{})};
+    conditions.push({OR:[{assignments:{some:{user:person}}},{assignments:{none:{}},assignee:person}]});
+  }
+  const rows=await prisma.checklist.findMany({where:{AND:conditions},select:{id:true,createdAt:true,type:true,title:true,description:true,status:true,customer:{select:customerSelect},assignee:{select:customerSelect},assignments:{select:{user:{select:customerSelect}},orderBy:{assignedAt:"asc"}},postponeRequests:{where:{status:PostponeStatus.APPROVED},select:{id:true},take:1}},orderBy:[{createdAt:"desc"},{id:"asc"}]});
+  res.json(rows.map(w=>({id:w.id,date:w.createdAt,type:w.type,title:w.title,description:w.description,customer:w.customer,assignees:w.assignments.length?w.assignments.map(a=>a.user):[w.assignee],status:w.status===ChecklistStatus.COMPLETED?"COMPLETED":w.status===ChecklistStatus.DEFERRED||w.postponeRequests.length?"POSTPONED":"NOT_COMPLETED"})));
 });
 
 app.get("/api/checklists/:id",auth,async(req,res)=>{
@@ -773,4 +799,4 @@ app.post("/api/templates/from-checklist/:id",auth,allow(Role.ADMIN,Role.MANAGER)
 });
 
 app.use((err:any,_req:express.Request,res:express.Response,_next:express.NextFunction)=>{console.error(err);res.status(500).json({error:"Internal server error"});});
-ensureBootstrapUser().then(ensureAssignments).then(ensurePostponeAuditComments).then(()=>{app.listen(port,"0.0.0.0",()=>console.log(`CheckFlow API v0.10.29 on :${port}`));void runDeadlineNotifications();setInterval(()=>void runDeadlineNotifications(),60*60*1000)}).catch(e=>{console.error(e);process.exit(1)});
+ensureBootstrapUser().then(ensureAssignments).then(ensurePostponeAuditComments).then(()=>{app.listen(port,"0.0.0.0",()=>console.log(`CheckFlow API v0.10.30 on :${port}`));void runDeadlineNotifications();setInterval(()=>void runDeadlineNotifications(),60*60*1000)}).catch(e=>{console.error(e);process.exit(1)});
