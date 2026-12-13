@@ -282,7 +282,7 @@ main>header{height:68px;background:color-mix(in srgb,var(--surface) 88%,transpar
 
 /* Shared button system: fallback for every native button, without overriding
    existing navigation, segmented controls, icon sizes or contextual layout. */
-:where(button) {
+:where(button:not(.check-card)) {
   appearance: none;
   border: 1px solid var(--line);
   border-radius: 9px;
@@ -294,14 +294,10 @@ main>header{height:68px;background:color-mix(in srgb,var(--surface) 88%,transpar
   font-size: 13px;
   font-weight: 650;
   line-height: 1.35;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
   transition: background-color .15s, border-color .15s, color .15s, box-shadow .15s;
 }
-:where(button) > svg { flex-shrink: 0; }
-:where(button:not(:disabled)):hover { filter: brightness(1.04); }
+:where(button:not(.check-card)) > svg { flex-shrink: 0; }
+:where(button:not(.check-card):not(:disabled)):hover { filter: brightness(1.04); }
 button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 button:disabled { cursor: not-allowed; opacity: .5; filter: none; }
 button.primary { color: var(--surface); background: var(--accent); border-color: transparent; }
@@ -329,3 +325,18 @@ button.cf-chip-remove:hover:not(:disabled) { color:var(--danger); background:var
 @media(prefers-reduced-motion:reduce) { button { transition:none; } }
 
 .user-tags .executor-tag{font-weight:700;color:var(--accent,#528060);border:1px solid currentColor}.executor-toggle{margin-top:8px;font-size:.85rem}
+
+/* v0.10.34: preserve component layout; cards are clickable containers, not toolbar buttons. */
+.check-card { display:block; width:100%; min-width:0; text-align:left; align-self:stretch; overflow-wrap:anywhere; }
+.check-card .check-top { flex-wrap:wrap; gap:6px; }
+.check-card .check-meta { flex-wrap:wrap; min-width:0; }
+.check-card .assignee { min-width:0; }
+.check-card .assignee > div:last-child { min-width:0; overflow-wrap:anywhere; }
+.sidebar nav button { justify-content:flex-start; }
+.user-card { min-width:0; }
+.user-tags { min-width:0; }
+.user-tags span { max-width:100%; overflow-wrap:anywhere; }
+.user-tags span:last-child { white-space:normal; }
+.user-main .executor-toggle { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+.user-main .executor-toggle input { flex:none; }
+@media(max-width:760px) { .cards,.user-grid { grid-template-columns:minmax(0,1fr); } }
