@@ -269,10 +269,19 @@ PostgreSQL data and uploaded checklist photos use persistent Docker volumes. Reb
 
 ## Current Version
 
-**CheckFlow v0.9.2**
+**CheckFlow v0.10.27 (test release)**
 
 Recent development includes Templates, custom recurrence, Groups, Efficiency analytics, completion timestamps for tasks/checklist items, automatic checklist completion, and matching sorting controls for Cards and Columns views.
 
 ## Project Status
 
 CheckFlow is under active development and is evolving into a self-hosted workspace for managing tasks, recurring processes, employee groups, assignments, deadlines, notifications, performance analytics and work history.
+
+## v0.10.27 — Customer management (test release)
+
+- Employees can be created without login access; these records cannot authenticate or be newly assigned as performers.
+- Tasks, checklists and templates can reference an existing customer from the user directory. Search starts at two characters; position and group are filled from the selected record.
+- New customers can be added from work/template editors as employees without login access. Managers are restricted to their groups.
+- Customer references carry over when creating work from templates, copying work into templates, or generating recurring work.
+- This test archive uses local Docker builds instead of published GHCR images. Run `docker compose up -d --build` on an isolated test server. Back up PostgreSQL before upgrading; never use `docker compose down -v` to update.
+- Verification: TypeScript syntax transpilation only; full dependency installation, Prisma generation, type checking and Docker runtime tests were unavailable in the preparation environment.

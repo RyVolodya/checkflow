@@ -266,3 +266,5 @@ main>header{height:68px;background:color-mix(in srgb,var(--surface) 88%,transpar
 .work-toolbar .sort-row{margin:0;flex:0 1 auto}
 .work-toolbar .sort-row label{display:flex;align-items:center;gap:8px}
 @media(max-width:600px){.work-toolbar{align-items:stretch}.work-toolbar .work-search,.work-toolbar .sort-row{flex:1 1 100%}.work-toolbar .sort-row select{max-width:100%}}
+
+.customer-picker{display:grid;gap:8px;padding:12px;border:1px solid currentColor;border-radius:8px}.customer-results,.customer-actions{display:flex;flex-wrap:wrap;gap:6px}.customer-results{max-height:160px;overflow:auto}.customer-display{display:block;overflow-wrap:anywhere}
