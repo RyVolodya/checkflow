@@ -179,6 +179,7 @@ model NotificationLog {
 }
 
 model WorkTemplate {
+  dateMode String @default("DATED")
   id          String     @id @default(cuid())
   name        String
   type        WorkType   @default(CHECKLIST)
