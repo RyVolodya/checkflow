@@ -53,6 +53,9 @@ model User {
   name                  String
   username              String?            @unique
   email                 String?            @unique
+  loginDisabled         Boolean            @default(false)
+  customerWorks         Checklist[]        @relation("Customer")
+  customerTemplates     WorkTemplate[]     @relation("TemplateCustomer")
   passwordHash          String
   mustChangePassword    Boolean            @default(true)
   position              String
@@ -82,6 +85,8 @@ model Checklist {
   dueDate           DateTime?
   recurrence        Recurrence       @default(NONE)
   recurrenceDays    Int?
+  customerId        String?
+  customer          User?            @relation("Customer", fields: [customerId], references: [id])
   assigneeId        String
   createdById       String
   taskComment       String?
@@ -179,6 +184,8 @@ model WorkTemplate {
   description String?
   recurrence  Recurrence @default(NONE)
   recurrenceDays Int?
+  customerId  String?
+  customer    User?      @relation("TemplateCustomer", fields: [customerId], references: [id])
   assigneeIds Json
   items       Json
   createdById String
