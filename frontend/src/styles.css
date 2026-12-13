@@ -268,3 +268,5 @@ main>header{height:68px;background:color-mix(in srgb,var(--surface) 88%,transpar
 @media(max-width:600px){.work-toolbar{align-items:stretch}.work-toolbar .work-search,.work-toolbar .sort-row{flex:1 1 100%}.work-toolbar .sort-row select{max-width:100%}}
 
 .customer-picker{display:grid;gap:8px;padding:12px;border:1px solid currentColor;border-radius:8px}.customer-results,.customer-actions{display:flex;flex-wrap:wrap;gap:6px}.customer-results{max-height:160px;overflow:auto}.customer-display{display:block;overflow-wrap:anywhere}
+
+.task-category-picker,.task-category-directory{display:grid;gap:10px}.task-category-actions,.task-category-list{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.task-category-actions input{flex:1;min-width:140px}.task-category-list span{border:1px solid currentColor;border-radius:8px;padding:4px 10px}.task-category-directory{margin-bottom:16px;padding:16px}.task-category-picker select{width:100%}
