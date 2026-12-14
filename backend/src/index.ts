@@ -302,7 +302,7 @@ async function ensureBootstrapUser() {
   await prisma.user.create({ data:{username,name:"Manager",passwordHash,position:"Administrator",role:Role.ADMIN,mustChangePassword:true} });
 }
 
-app.get("/api/health", (_req,res)=>res.json({ok:true,version:"0.10.35",telegramConfigured:!!telegramToken}));
+app.get("/api/health", (_req,res)=>res.json({ok:true,version:"0.10.36",telegramConfigured:!!telegramToken}));
 
 app.post("/api/auth/login", async (req,res)=>{
   const parsed=z.object({username:z.string().trim().min(1),password:z.string().min(1)}).safeParse(req.body);
@@ -396,8 +396,24 @@ app.get("/api/groups",auth,async(req,res)=>{
   if(req.user!.role===Role.ADMIN)return res.json(await prisma.workGroup.findMany({include:{members:{include:{user:{select:{id:true,name:true,username:true,position:true,role:true,active:true,loginDisabled:true,isExecutor:true}}}}},orderBy:{name:"asc"}}));
   const gids=await groupIdsForUser(req.user!.id);res.json(await prisma.workGroup.findMany({where:{id:{in:gids}},include:{members:{include:{user:{select:{id:true,name:true,username:true,position:true,role:true,active:true,loginDisabled:true,isExecutor:true}}}}},orderBy:{name:"asc"}}));
 });
-app.post("/api/groups",auth,allow(Role.ADMIN),async(req,res)=>{const parsed=z.object({name:z.string().trim().min(2).max(100)}).safeParse(req.body);if(!parsed.success)return res.status(400).json({error:"Вкажіть назву групи"});try{res.status(201).json(await prisma.workGroup.create({data:{name:parsed.data.name}}))}catch{return res.status(409).json({error:"Група з такою назвою вже існує"})}});
-app.patch("/api/groups/:id",auth,allow(Role.ADMIN),async(req,res)=>{const id=routeParam(req.params.id);const parsed=z.object({name:z.string().trim().min(2).max(100)}).safeParse(req.body);if(!parsed.success)return res.status(400).json({error:"Вкажіть назву групи"});res.json(await prisma.workGroup.update({where:{id},data:{name:parsed.data.name}}))});
+app.post("/api/groups",auth,allow(Role.ADMIN,Role.MANAGER),async(req,res)=>{
+  const parsed=z.object({name:z.string().trim().min(2).max(100)}).safeParse(req.body);
+  if(!parsed.success)return res.status(400).json({error:"Вкажіть назву групи"});
+  const actor=req.user!;
+  try{
+    const group=await prisma.workGroup.create({data:{name:parsed.data.name,...(actor.role===Role.MANAGER?{members:{create:{userId:actor.id}}}:{})}});
+    res.status(201).json(group);
+  }catch{return res.status(409).json({error:"Група з такою назвою вже існує"})}
+});
+app.patch("/api/groups/:id",auth,allow(Role.ADMIN,Role.MANAGER),async(req,res)=>{
+  const id=routeParam(req.params.id);
+  const parsed=z.object({name:z.string().trim().min(2).max(100)}).safeParse(req.body);
+  if(!parsed.success)return res.status(400).json({error:"Вкажіть назву групи"});
+  const actor=req.user!;
+  if(actor.role===Role.MANAGER&&!(await groupIdsForUser(actor.id)).includes(id))return res.status(403).json({error:"Forbidden group"});
+  if(!await prisma.workGroup.findUnique({where:{id},select:{id:true}}))return res.status(404).json({error:"Group not found"});
+  try{res.json(await prisma.workGroup.update({where:{id},data:{name:parsed.data.name}}))}catch{return res.status(409).json({error:"Група з такою назвою вже існує"})}
+});
 app.delete("/api/groups/:id",auth,allow(Role.ADMIN),async(req,res)=>{const id=routeParam(req.params.id);await prisma.workGroup.delete({where:{id}});res.json({ok:true})});
 
 
@@ -826,4 +842,4 @@ app.post("/api/templates/from-checklist/:id",auth,allow(Role.ADMIN,Role.MANAGER)
 });
 
 app.use((err:any,_req:express.Request,res:express.Response,_next:express.NextFunction)=>{console.error(err);res.status(500).json({error:"Internal server error"});});
-ensureBootstrapUser().then(initializeExecutorFlags).then(ensureAssignments).then(ensurePostponeAuditComments).then(()=>{app.listen(port,"0.0.0.0",()=>console.log(`CheckFlow API v0.10.35 on :${port}`));void runDeadlineNotifications();setInterval(()=>void runDeadlineNotifications(),60*60*1000)}).catch(e=>{console.error(e);process.exit(1)});
+ensureBootstrapUser().then(initializeExecutorFlags).then(ensureAssignments).then(ensurePostponeAuditComments).then(()=>{app.listen(port,"0.0.0.0",()=>console.log(`CheckFlow API v0.10.36 on :${port}`));void runDeadlineNotifications();setInterval(()=>void runDeadlineNotifications(),60*60*1000)}).catch(e=>{console.error(e);process.exit(1)});

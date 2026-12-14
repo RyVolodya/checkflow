@@ -347,3 +347,11 @@ button.cf-chip-remove:hover:not(:disabled) { color:var(--danger); background:var
 .report-table .report-status-sort{display:inline-flex;align-items:center;gap:5px;padding:0;border:0;background:transparent;color:inherit;font:inherit;cursor:pointer;text-align:left;box-shadow:none}
 .report-table .report-status-sort:hover{text-decoration:underline}
 @media print{.report-table .report-status-sort{color:black!important;background:transparent!important}}
+
+/* Square icon controls: remove shared text-button padding without changing cards or navigation. */
+button.icon, button.add-person { padding:0; box-sizing:border-box; line-height:1; flex-shrink:0; }
+button.icon:not(.mobile), button.add-person { display:inline-grid; place-items:center; }
+button.icon.mobile { place-items:center; }
+button.icon > svg, button.add-person > svg { display:block; margin:0; align-self:center; justify-self:center; aspect-ratio:1; }
+button.icon > svg { width:18px; height:18px; }
+button.add-person > svg { width:15px; height:15px; }
