@@ -10,6 +10,7 @@ import {
   Prisma, PrismaClient, Role, ItemStatus, ChecklistStatus, Recurrence, WorkType, PostponeStatus
 } from "@prisma/client";
 import { z } from "zod";
+import {rangeForPeriod, validEfficiencyZone} from "./efficiencyTime.js";
 
 const prisma = new PrismaClient();
 const app = express();
@@ -302,7 +303,7 @@ async function ensureBootstrapUser() {
   await prisma.user.create({ data:{username,name:"Manager",passwordHash,position:"Administrator",role:Role.ADMIN,mustChangePassword:true} });
 }
 
-app.get("/api/health", (_req,res)=>res.json({ok:true,version:"0.10.36",telegramConfigured:!!telegramToken}));
+app.get("/api/health", (_req,res)=>res.json({ok:true,version:"0.10.37",telegramConfigured:!!telegramToken}));
 
 app.post("/api/auth/login", async (req,res)=>{
   const parsed=z.object({username:z.string().trim().min(1),password:z.string().min(1)}).safeParse(req.body);
@@ -439,10 +440,11 @@ app.get("/api/reports/options",auth,allow(Role.ADMIN,Role.MANAGER),async(req,res
   const people=await prisma.user.findMany({where:ids?{id:{in:ids}}:{},select:{...customerSelect,loginDisabled:true},orderBy:{name:"asc"}});
   const groupIds=ids===null?null:await groupIdsForUser(req.user!.id);
   const groups=await prisma.workGroup.findMany({where:groupIds===null?{}:{id:{in:groupIds}},select:{id:true,name:true},orderBy:{name:"asc"}});
-  res.json({people,groups});
+  const taskCategories=await prisma.taskCategory.findMany({select:{id:true,name:true},orderBy:{name:"asc"}});
+  res.json({people,groups,taskCategories});
 });
 app.get("/api/reports",auth,allow(Role.ADMIN,Role.MANAGER),async(req,res)=>{
-  const p=z.object({from:z.iso.datetime(),to:z.iso.datetime(),customerId:z.string().optional(),customerGroup:z.string().optional(),position:z.string().optional(),assigneeId:z.string().optional(),assigneeGroup:z.string().optional(),status:z.enum(["COMPLETED","NOT_COMPLETED","POSTPONED","SCHEDULED","DEFERRED"]).optional()}).safeParse(req.query);
+  const p=z.object({from:z.iso.datetime(),to:z.iso.datetime(),customerId:z.string().optional(),customerGroup:z.string().optional(),position:z.string().optional(),assigneeId:z.string().optional(),assigneeGroup:z.string().optional(),taskCategoryId:z.string().optional(),status:z.enum(["COMPLETED","NOT_COMPLETED","POSTPONED","SCHEDULED","DEFERRED"]).optional()}).safeParse(req.query);
   if(!p.success)return res.status(400).json({error:"Invalid report filters"});
   const f=p.data,from=new Date(f.from),to=new Date(f.to);
   if(from>=to)return res.status(400).json({error:"Invalid report date range"});
@@ -450,6 +452,7 @@ app.get("/api/reports",auth,allow(Role.ADMIN,Role.MANAGER),async(req,res)=>{
   const archived:Prisma.ChecklistWhereInput={OR:[{status:ChecklistStatus.COMPLETED,completedAt:{lte:cutoff}},{status:ChecklistStatus.OVERDUE,dueDate:{lte:cutoff}}]};
   const scope:Prisma.ChecklistWhereInput={OR:[{AND:[await checklistWhereForUser(req.user!),{NOT:archived}]},{AND:[historyWhereForUser(req.user!),archived]}]};
   const conditions:Prisma.ChecklistWhereInput[]=[scope,{createdAt:{gte:from,lt:to}}];
+  if(f.taskCategoryId)conditions.push({taskCategoryId:f.taskCategoryId});
   if(f.customerId||f.customerGroup||f.position)conditions.push({customer:{is:{...(f.customerId?{id:f.customerId}:{}),...(f.customerGroup?{groups:{some:{groupId:f.customerGroup}}}:{}),...(f.position?{position:f.position}:{})}}});
   if(f.assigneeId||f.assigneeGroup){
     const person:Prisma.UserWhereInput={...(f.assigneeId?{id:f.assigneeId}:{}),...(f.assigneeGroup?{groups:{some:{groupId:f.assigneeGroup}}}:{})};
@@ -719,40 +722,25 @@ app.post("/api/postpone-requests/:id/decision",auth,allow(Role.ADMIN,Role.MANAGE
 });
 
 
-function rangeForPeriod(period:string,anchorText?:string){
-  const anchor=anchorText&&/^\d{4}-\d{2}-\d{2}$/.test(anchorText)?new Date(anchorText+"T00:00:00"):anchorText?new Date(anchorText):new Date(); if(Number.isNaN(anchor.getTime()))return null;
-  const start=new Date(anchor);start.setHours(0,0,0,0);
-  if(period==="week")start.setDate(start.getDate()-(start.getDay()+6)%7);
-  else if(period==="year")start.setMonth(0,1);
-  else if(period==="month")start.setDate(1);
-  const end=new Date(start);
-  if(period==="day")end.setDate(end.getDate()+1);
-  else if(period==="week")end.setDate(end.getDate()+7);
-  else if(period==="year")end.setFullYear(end.getFullYear()+1);
-  else end.setMonth(end.getMonth()+1);
-  const boundaries=[start.getTime()]; let cursor=new Date(start);
-  while(cursor<end){if(period==="day")cursor=new Date(cursor.getTime()+600000);else if(period==="year")cursor.setMonth(cursor.getMonth()+1);else cursor.setDate(cursor.getDate()+1);boundaries.push(Math.min(cursor.getTime(),end.getTime()));}
-  return {start,end,boundaries};
-}
-function bucketKey(date:Date,period:string){
-  if(period==="day")return new Intl.DateTimeFormat("uk-UA",{hour:"2-digit",minute:"2-digit",hour12:false,timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone}).format(date);
-  if(period==="week")return new Intl.DateTimeFormat("uk-UA",{weekday:"short",day:"2-digit",month:"2-digit",timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone}).format(date);
-  if(period==="year")return new Intl.DateTimeFormat("uk-UA",{month:"short",timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone}).format(date);
-  return new Intl.DateTimeFormat("uk-UA",{day:"2-digit",month:"2-digit",timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone}).format(date);
+function bucketKey(date:Date,period:string,timeZone:string){
+  if(period==="day")return new Intl.DateTimeFormat("uk-UA",{hour:"2-digit",minute:"2-digit",hour12:false,timeZone}).format(date);
+  if(period==="week")return new Intl.DateTimeFormat("uk-UA",{weekday:"short",day:"2-digit",month:"2-digit",timeZone}).format(date);
+  if(period==="year")return new Intl.DateTimeFormat("uk-UA",{month:"short",timeZone}).format(date);
+  return new Intl.DateTimeFormat("uk-UA",{day:"2-digit",month:"2-digit",timeZone}).format(date);
 }
 app.get("/api/efficiency",auth,async(req,res)=>{
-  const period=["day","week","month","year"].includes(String(req.query.period))?String(req.query.period):"month"; const range=rangeForPeriod(period,typeof req.query.anchor==="string"?req.query.anchor:undefined);if(!range)return res.status(400).json({error:"Некоректний період"});
+  const period=["day","week","month","year"].includes(String(req.query.period))?String(req.query.period):"month"; const timeZone=validEfficiencyZone(req.query.timeZone); const range=rangeForPeriod(period,typeof req.query.anchor==="string"?req.query.anchor:undefined,timeZone);if(!range)return res.status(400).json({error:"Некоректний період"});
   const visible=await visibleUserIds(req.user!); let ids=visible===null?undefined:visible; const requested=typeof req.query.userId==="string"?req.query.userId:"";
   if(req.user!.role===Role.EMPLOYEE)ids=[req.user!.id]; else if(requested&&requested!=="ALL"){if(ids&&!ids.includes(requested))return res.status(403).json({error:"Forbidden"});ids=[requested]}
   const users=await prisma.user.findMany({where:{deletedAt:null,role:{in:[Role.EMPLOYEE,Role.MANAGER]},...executorWhere,...(ids?{id:{in:ids}}:{})},select:{id:true,name:true,position:true,role:true},orderBy:{name:"asc"}});
   const userIds=users.map(u=>u.id); const rows=await prisma.checklist.findMany({where:{assignments:{some:{userId:{in:userIds}}},OR:[{completedAt:{gte:range.start,lt:range.end}},{dueDate:{gte:range.start,lt:range.end}}]},select:{id:true,title:true,type:true,status:true,startDate:true,dueDate:true,completedAt:true,assignments:{select:{userId:true}}}});
   const summary=users.map(u=>{const mine=rows.filter(r=>r.assignments.some(a=>a.userId===u.id));const completed=mine.filter(r=>r.status===ChecklistStatus.COMPLETED&&r.completedAt);const overdue=mine.filter(r=>r.status===ChecklistStatus.OVERDUE);const durations=completed.filter(r=>r.startDate&&r.completedAt).map(r=>(r.completedAt!.getTime()-r.startDate!.getTime())/3600000);const onTime=completed.filter(r=>r.completedAt&&r.dueDate&&r.completedAt<=r.dueDate).length;return {...u,total:mine.length,completed:completed.length,overdue:overdue.length,onTimeRate:completed.length?Math.round(onTime/completed.length*100):0,completionRate:mine.length?Math.round(completed.length/mine.length*100):0,avgHours:durations.length?Math.round(durations.reduce((a,b)=>a+b,0)/durations.length*10)/10:0}});
-  const allForTrend=rows; const map=new Map<string,{label:string;completed:number;overdue:number}>(); for(const r of allForTrend){const d=r.completedAt||r.dueDate;if(!d)continue;const label=bucketKey(d,period);const item=map.get(label)||{label,completed:0,overdue:0};if(r.status===ChecklistStatus.COMPLETED)item.completed++;if(r.status===ChecklistStatus.OVERDUE)item.overdue++;map.set(label,item)}
+  const allForTrend=rows; const map=new Map<string,{label:string;completed:number;overdue:number}>(); for(const r of allForTrend){const d=r.completedAt||r.dueDate;if(!d)continue;const label=bucketKey(d,period,timeZone);const item=map.get(label)||{label,completed:0,overdue:0};if(r.status===ChecklistStatus.COMPLETED)item.completed++;if(r.status===ChecklistStatus.OVERDUE)item.overdue++;map.set(label,item)}
   const trend=period==="day"?Array.from({length:24},(_,hour)=>({label:`${String(hour).padStart(2,"0")}:00`,completed:0,overdue:0})): [...map.values()];
   if(period==="day"){
-    for(const r of allForTrend){const date=r.status===ChecklistStatus.COMPLETED?r.completedAt:r.status===ChecklistStatus.OVERDUE?r.dueDate:null;if(!date)continue;const hour=Number(new Intl.DateTimeFormat("en-GB",{hour:"2-digit",hourCycle:"h23",timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone}).format(date));if(Number.isInteger(hour)&&hour>=0&&hour<24){if(r.status===ChecklistStatus.COMPLETED)trend[hour].completed++;else if(r.status===ChecklistStatus.OVERDUE)trend[hour].overdue++;}}
+    for(const r of allForTrend){const date=r.status===ChecklistStatus.COMPLETED?r.completedAt:r.status===ChecklistStatus.OVERDUE?r.dueDate:null;if(!date)continue;const hour=Number(new Intl.DateTimeFormat("en-GB",{hour:"2-digit",hourCycle:"h23",timeZone}).format(date));if(Number.isInteger(hour)&&hour>=0&&hour<24){if(r.status===ChecklistStatus.COMPLETED)trend[hour].completed++;else if(r.status===ChecklistStatus.OVERDUE)trend[hour].overdue++;}}
   }
-  res.json({period,start:range.start,end:range.end,boundaries:range.boundaries,serverNow:new Date().toISOString(),timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone,summary,trend,timeline:rows.map(r=>({id:r.id,title:r.title,type:r.type,status:r.status,dueDate:r.dueDate,completedAt:r.completedAt}))});
+  res.json({period,start:range.start,end:range.end,boundaries:range.boundaries,serverNow:new Date().toISOString(),timeZone,summary,trend,timeline:rows.map(r=>({id:r.id,title:r.title,type:r.type,status:r.status,dueDate:r.dueDate,completedAt:r.completedAt}))});
 });
 
 
@@ -842,4 +830,4 @@ app.post("/api/templates/from-checklist/:id",auth,allow(Role.ADMIN,Role.MANAGER)
 });
 
 app.use((err:any,_req:express.Request,res:express.Response,_next:express.NextFunction)=>{console.error(err);res.status(500).json({error:"Internal server error"});});
-ensureBootstrapUser().then(initializeExecutorFlags).then(ensureAssignments).then(ensurePostponeAuditComments).then(()=>{app.listen(port,"0.0.0.0",()=>console.log(`CheckFlow API v0.10.36 on :${port}`));void runDeadlineNotifications();setInterval(()=>void runDeadlineNotifications(),60*60*1000)}).catch(e=>{console.error(e);process.exit(1)});
+ensureBootstrapUser().then(initializeExecutorFlags).then(ensureAssignments).then(ensurePostponeAuditComments).then(()=>{app.listen(port,"0.0.0.0",()=>console.log(`CheckFlow API v0.10.37 on :${port}`));void runDeadlineNotifications();setInterval(()=>void runDeadlineNotifications(),60*60*1000)}).catch(e=>{console.error(e);process.exit(1)});
