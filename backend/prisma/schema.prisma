@@ -54,6 +54,7 @@ model User {
   username              String?            @unique
   email                 String?            @unique
   loginDisabled         Boolean            @default(false)
+  isExecutor            Boolean?
   customerWorks         Checklist[]        @relation("Customer")
   customerTemplates     WorkTemplate[]     @relation("TemplateCustomer")
   passwordHash          String
@@ -85,6 +86,8 @@ model Checklist {
   dueDate           DateTime?
   recurrence        Recurrence       @default(NONE)
   recurrenceDays    Int?
+  taskCategoryId    String?
+  taskCategory      TaskCategory? @relation(fields: [taskCategoryId], references: [id], onDelete: SetNull)
   customerId        String?
   customer          User?            @relation("Customer", fields: [customerId], references: [id])
   assigneeId        String
@@ -177,6 +180,7 @@ model NotificationLog {
 }
 
 model WorkTemplate {
+  dateMode String @default("DATED")
   id          String     @id @default(cuid())
   name        String
   type        WorkType   @default(CHECKLIST)
@@ -184,6 +188,8 @@ model WorkTemplate {
   description String?
   recurrence  Recurrence @default(NONE)
   recurrenceDays Int?
+  taskCategoryId String?
+  taskCategory TaskCategory? @relation(fields: [taskCategoryId], references: [id], onDelete: SetNull)
   customerId  String?
   customer    User?      @relation("TemplateCustomer", fields: [customerId], references: [id])
   assigneeIds Json
@@ -214,4 +220,12 @@ model UserGroupMembership {
 
   @@id([userId, groupId])
   @@index([groupId])
+}
+
+model TaskCategory {
+  id String @id @default(cuid())
+  name String
+  normalizedName String @unique
+  works Checklist[]
+  templates WorkTemplate[]
 }

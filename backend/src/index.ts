@@ -7,9 +7,10 @@ import path from "path";
 import fs from "fs";
 import {randomBytes} from "crypto";
 import {
-  PrismaClient, Role, ItemStatus, ChecklistStatus, Recurrence, WorkType, PostponeStatus
+  Prisma, PrismaClient, Role, ItemStatus, ChecklistStatus, Recurrence, WorkType, PostponeStatus
 } from "@prisma/client";
 import { z } from "zod";
+import {rangeForPeriod, validEfficiencyZone} from "./efficiencyTime.js";
 
 const prisma = new PrismaClient();
 const app = express();
@@ -60,9 +61,11 @@ function allow(...roles: Role[]) {
   };
 }
 
-const userSelect = { loginDisabled:true,id:true, name:true, username:true, position:true, role:true, active:true, mustChangePassword:true, deletedAt:true, telegramChatId:true, canViewGroupTasks:true, groups:{include:{group:true}} } as const;
+const executorWhere = {OR:[{role:{in:[Role.ADMIN,Role.MANAGER]}},{role:Role.EMPLOYEE,isExecutor:true},{role:Role.EMPLOYEE,isExecutor:null,loginDisabled:false}]};
+const userSelect = { isExecutor:true,loginDisabled:true,id:true, name:true, username:true, position:true, role:true, active:true, mustChangePassword:true, deletedAt:true, telegramChatId:true, canViewGroupTasks:true, groups:{include:{group:true}} } as const;
 const customerSelect = {id:true,name:true,position:true,groups:{include:{group:true}}} as const;
 const listInclude = {
+  taskCategory:true,
   customer:{select:customerSelect},
   assignee:{ select:{ id:true,name:true,username:true,position:true,role:true } },
   createdBy:{ select:{ id:true,name:true,position:true,role:true } },
@@ -72,6 +75,7 @@ const listInclude = {
   postponeRequests:{ where:{ status:PostponeStatus.PENDING }, include:{ requester:{select:{id:true,name:true,position:true}} }, orderBy:{createdAt:"desc" as const} }
 };
 const detailInclude = {
+  taskCategory:true,
   customer:{select:customerSelect},
   assignee:{select:{id:true,name:true,username:true,position:true,role:true}},
   assignments:{include:{user:{select:{id:true,name:true,username:true,position:true,role:true}}},orderBy:{assignedAt:"asc" as const}},
@@ -84,7 +88,7 @@ const detailInclude = {
 
 function formatUaDate(date: Date | null | undefined) {
   if (!date) return "—";
-  return new Intl.DateTimeFormat("uk-UA",{day:"2-digit",month:"2-digit",year:"numeric",hour:"2-digit",minute:"2-digit",hour12:false,timeZone:"Europe/Kyiv"}).format(date);
+  return new Intl.DateTimeFormat("uk-UA",{day:"2-digit",month:"2-digit",year:"numeric",hour:"2-digit",minute:"2-digit",hour12:false,timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone}).format(date);
 }
 
 async function sendTelegram(chatId: string | null | undefined, text: string) {
@@ -125,7 +129,7 @@ async function runDeadlineNotifications(){
 }
 
 function kyivDayKey(date: Date) {
-  const parts=new Intl.DateTimeFormat("en-US",{timeZone:"Europe/Kyiv",year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(date);
+  const parts=new Intl.DateTimeFormat("en-US",{timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone,year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(date);
   const get=(t:string)=>parts.find(p=>p.type===t)?.value||""; return `${get("year")}-${get("month")}-${get("day")}`;
 }
 function isFutureStartDay(date: Date) { return kyivDayKey(date)>kyivDayKey(new Date()); }
@@ -145,10 +149,12 @@ async function createNextOccurrence(checklistId: string) {
   const next = nextDueDate(c.dueDate, c.recurrence, c.recurrenceDays);
   const exists = await prisma.checklist.findFirst({ where: { title:c.title, type:c.type, assigneeId:c.assigneeId, dueDate:next } });
   if (exists) return;
-  const assignmentIds = c.assignments.length ? c.assignments.map(a=>a.userId) : [c.assigneeId];
+  const previousIds = c.assignments.length ? c.assignments.map(a=>a.userId) : [c.assigneeId];
+  const eligible=await prisma.user.findMany({where:{id:{in:previousIds},active:true,deletedAt:null,loginDisabled:false,...executorWhere},select:{id:true}});
+  const assignmentIds=previousIds.filter(id=>eligible.some(u=>u.id===id));if(!assignmentIds.length)return;
   await prisma.checklist.create({ data: {
     type:c.type, title:c.title, description:c.description, startDate:nextDueDate(c.startDate, c.recurrence, c.recurrenceDays), dueDate:next, recurrence:c.recurrence, recurrenceDays:c.recurrenceDays, status:isFutureStartDay(nextDueDate(c.startDate,c.recurrence,c.recurrenceDays))?ChecklistStatus.SCHEDULED:ChecklistStatus.OPEN,
-    customerId:c.customerId,assigneeId:assignmentIds[0] || c.assigneeId, createdById:c.createdById,
+    taskCategoryId:c.taskCategoryId,customerId:c.customerId,assigneeId:assignmentIds[0] || c.assigneeId, createdById:c.createdById,
     assignments:{create:assignmentIds.map(userId=>({userId}))},
     items: c.type === WorkType.CHECKLIST ? { create:c.items.map(i=>({title:i.title,description:i.description,requiresPhoto:i.requiresPhoto,sortOrder:i.sortOrder})) } : undefined
   }});
@@ -158,7 +164,7 @@ async function refreshOneStatus(checklistId: string) {
   const c = await prisma.checklist.findUnique({ where:{id:checklistId}, include:{items:true} });
   if (!c) return;
   const now = new Date();
-  if (c.status === ChecklistStatus.COMPLETED && c.type === WorkType.TASK) return;
+  if ((c.status === ChecklistStatus.COMPLETED && c.type === WorkType.TASK) || (c.status === ChecklistStatus.SCHEDULED && !c.startDate && !c.dueDate) || (c.status === ChecklistStatus.COMPLETED && !c.startDate && !c.dueDate)) return;
   let status: ChecklistStatus = c.status;
   let completedAt: Date | null = c.completedAt;
   if (c.status === ChecklistStatus.DEFERRED || !c.startDate || !c.dueDate) {
@@ -239,7 +245,7 @@ async function canReadChecklist(id:string,user:TokenUser){
   return userCanAccessChecklist(id,user);
 }
 async function assertAssignableUsers(user:TokenUser,userIds:string[]){
-  if(await prisma.user.count({where:{id:{in:userIds},loginDisabled:false,active:true,deletedAt:null}})!==new Set(userIds).size)return false;
+  if(await prisma.user.count({where:{id:{in:userIds},loginDisabled:false,active:true,deletedAt:null,...executorWhere}})!==new Set(userIds).size)return false;
   if(user.role===Role.ADMIN)return true;
   if(user.role===Role.EMPLOYEE)return false;
   const allowed=await visibleUserIds(user) || [];
@@ -252,10 +258,15 @@ async function expandAssignees(user:TokenUser,assigneeIds:string[],groupIds:stri
       const mine=await groupIdsForUser(user.id);
       if(groupIds.some(id=>!mine.includes(id)))throw new Error("GROUP_FORBIDDEN");
     }
-    const members=await prisma.userGroupMembership.findMany({where:{groupId:{in:groupIds},user:{active:true,deletedAt:null,loginDisabled:false,role:Role.EMPLOYEE}},select:{userId:true}});
+    const members=await prisma.userGroupMembership.findMany({where:{groupId:{in:groupIds},user:{active:true,deletedAt:null,loginDisabled:false,...executorWhere}},select:{userId:true}});
     members.forEach(m=>ids.add(m.userId));
   }
   return [...ids];
+}
+
+async function initializeExecutorFlags(){
+  await prisma.user.updateMany({where:{isExecutor:null,OR:[{role:{in:[Role.ADMIN,Role.MANAGER]}},{role:Role.EMPLOYEE,loginDisabled:false}]},data:{isExecutor:true}});
+  await prisma.user.updateMany({where:{isExecutor:null},data:{isExecutor:false}});
 }
 
 async function ensureAssignments(){
@@ -271,7 +282,7 @@ async function ensurePostponeAuditComments(){
   const rows=await prisma.postponeRequest.findMany({where:{status:PostponeStatus.APPROVED,newDueDate:{not:null},decidedById:{not:null}},select:{checklistId:true,newDueDate:true,decisionNote:true,decidedById:true}});
   for(const row of rows){
     if(!row.newDueDate||!row.decidedById)continue;
-    const formatted=new Intl.DateTimeFormat("uk-UA",{day:"2-digit",month:"2-digit",year:"numeric",hour:"2-digit",minute:"2-digit",timeZone:"Europe/Kyiv"}).format(row.newDueDate);
+    const formatted=new Intl.DateTimeFormat("uk-UA",{day:"2-digit",month:"2-digit",year:"numeric",hour:"2-digit",minute:"2-digit",timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone}).format(row.newDueDate);
     const text=`Було відтерміновано до ${formatted}${row.decisionNote?`. Коментар: ${row.decisionNote}`:""}`;
     const exists=await prisma.comment.findFirst({where:{checklistId:row.checklistId,text}});
     if(!exists)await prisma.comment.create({data:{checklistId:row.checklistId,authorId:row.decidedById,text}});
@@ -292,7 +303,7 @@ async function ensureBootstrapUser() {
   await prisma.user.create({ data:{username,name:"Manager",passwordHash,position:"Administrator",role:Role.ADMIN,mustChangePassword:true} });
 }
 
-app.get("/api/health", (_req,res)=>res.json({ok:true,version:"0.10.27",telegramConfigured:!!telegramToken}));
+app.get("/api/health", (_req,res)=>res.json({ok:true,version:"0.10.38",telegramConfigured:!!telegramToken}));
 
 app.post("/api/auth/login", async (req,res)=>{
   const parsed=z.object({username:z.string().trim().min(1),password:z.string().min(1)}).safeParse(req.body);
@@ -324,17 +335,17 @@ app.get("/api/users",auth,allow(Role.ADMIN,Role.MANAGER),async(req,res)=>{
   const ids=await visibleUserIds(req.user!); res.json(await prisma.user.findMany({where:{id:{in:ids||[]},deletedAt:null},select:{...userSelect,createdAt:true},orderBy:{name:"asc"}}));
 });
 app.post("/api/users",auth,allow(Role.ADMIN),async(req,res)=>{
-  const parsed=z.object({name:z.string().trim().min(2),loginDisabled:z.boolean().default(false),username:z.string().trim().min(3).max(40).regex(/^[A-Za-z0-9._-]+$/).optional(),password:z.string().min(8).max(128).optional(),position:z.string().trim().min(2),role:z.nativeEnum(Role),telegramChatId:z.string().trim().max(64).optional().or(z.literal("")),canViewGroupTasks:z.boolean().optional().default(false),groupIds:z.array(z.string()).optional().default([])}).safeParse(req.body);
+  const parsed=z.object({name:z.string().trim().min(2),loginDisabled:z.boolean().default(false),isExecutor:z.boolean().default(false),username:z.string().trim().min(3).max(40).regex(/^[A-Za-z0-9._-]+$/).optional(),password:z.string().min(8).max(128).optional(),position:z.string().trim().min(2),role:z.nativeEnum(Role),telegramChatId:z.string().trim().max(64).optional().or(z.literal("")),canViewGroupTasks:z.boolean().optional().default(false),groupIds:z.array(z.string()).optional().default([])}).safeParse(req.body);
   if(!parsed.success)return res.status(400).json({error:"Некоректні дані користувача",details:parsed.error.flatten()});
   if(parsed.data.loginDisabled?parsed.data.role!==Role.EMPLOYEE:(!parsed.data.username||!parsed.data.password))return res.status(400).json({error:"Invalid login settings"});
   if(parsed.data.username&&await prisma.user.findFirst({where:{username:{equals:parsed.data.username,mode:"insensitive"}}}))return res.status(409).json({error:"Таке ім’я користувача вже існує"});
   const {password,groupIds,...data}=parsed.data;
-  const row=await prisma.user.create({data:{...data,telegramChatId:data.telegramChatId||null,username:data.loginDisabled?null:data.username,passwordHash:await bcrypt.hash(password||randomBytes(32).toString("hex"),12),mustChangePassword:!data.loginDisabled,groups:{create:groupIds.map(groupId=>({groupId}))}},select:userSelect});
+  const row=await prisma.user.create({data:{...data,isExecutor:data.role!==Role.EMPLOYEE||data.isExecutor,telegramChatId:data.telegramChatId||null,username:data.loginDisabled?null:data.username,passwordHash:await bcrypt.hash(password||randomBytes(32).toString("hex"),12),mustChangePassword:!data.loginDisabled,groups:{create:groupIds.map(groupId=>({groupId}))}},select:userSelect});
   res.status(201).json(row);
 });
 app.patch("/api/users/:id",auth,allow(Role.ADMIN),async(req,res)=>{
   const id=routeParam(req.params.id);
-  const parsed=z.object({name:z.string().trim().min(2).optional(),loginDisabled:z.boolean().optional(),username:z.string().trim().min(3).max(40).regex(/^[A-Za-z0-9._-]+$/).optional(),position:z.string().trim().min(2).optional(),role:z.nativeEnum(Role).optional(),active:z.boolean().optional(),password:z.string().min(8).max(128).optional(),telegramChatId:z.string().trim().max(64).optional().or(z.literal("")),canViewGroupTasks:z.boolean().optional(),groupIds:z.array(z.string()).optional()}).safeParse(req.body);
+  const parsed=z.object({name:z.string().trim().min(2).optional(),loginDisabled:z.boolean().optional(),isExecutor:z.boolean().optional(),username:z.string().trim().min(3).max(40).regex(/^[A-Za-z0-9._-]+$/).optional(),position:z.string().trim().min(2).optional(),role:z.nativeEnum(Role).optional(),active:z.boolean().optional(),password:z.string().min(8).max(128).optional(),telegramChatId:z.string().trim().max(64).optional().or(z.literal("")),canViewGroupTasks:z.boolean().optional(),groupIds:z.array(z.string()).optional()}).safeParse(req.body);
   if(!parsed.success)return res.status(400).json({error:"Некоректні дані користувача",details:parsed.error.flatten()});
   const target=await prisma.user.findFirst({where:{id,deletedAt:null}}); if(!target)return res.status(404).json({error:"Користувача не знайдено"});
   const disabled=parsed.data.loginDisabled??target.loginDisabled;
@@ -344,8 +355,16 @@ app.patch("/api/users/:id",auth,allow(Role.ADMIN),async(req,res)=>{
   if(parsed.data.username){const duplicate=await prisma.user.findFirst({where:{id:{not:id},username:{equals:parsed.data.username,mode:"insensitive"}}});if(duplicate)return res.status(409).json({error:"Таке ім’я користувача вже існує"});}
   if(id===req.user!.id&&parsed.data.active===false)return res.status(400).json({error:"Не можна заблокувати власний обліковий запис"});
   const {password,groupIds,...data}=parsed.data;
-  const updated=await prisma.$transaction(async tx=>{await tx.user.update({where:{id},data:{...data,telegramChatId:data.telegramChatId===undefined?undefined:(data.telegramChatId||null),username:disabled?null:data.username,passwordHash:disabled?await bcrypt.hash(randomBytes(32).toString("hex"),12):password?await bcrypt.hash(password,12):undefined,mustChangePassword:disabled?false:password?true:undefined}});if(groupIds){await tx.userGroupMembership.deleteMany({where:{userId:id}});if(groupIds.length)await tx.userGroupMembership.createMany({data:groupIds.map(groupId=>({userId:id,groupId})),skipDuplicates:true});}return tx.user.findUnique({where:{id},select:userSelect});});
+  const updated=await prisma.$transaction(async tx=>{await tx.user.update({where:{id},data:{...data,isExecutor:(data.role??target.role)!==Role.EMPLOYEE?true:data.isExecutor??(target.role!==Role.EMPLOYEE?false:target.isExecutor),telegramChatId:data.telegramChatId===undefined?undefined:(data.telegramChatId||null),username:disabled?null:data.username,passwordHash:disabled?await bcrypt.hash(randomBytes(32).toString("hex"),12):password?await bcrypt.hash(password,12):undefined,mustChangePassword:disabled?false:password?true:undefined}});if(groupIds){await tx.userGroupMembership.deleteMany({where:{userId:id}});if(groupIds.length)await tx.userGroupMembership.createMany({data:groupIds.map(groupId=>({userId:id,groupId})),skipDuplicates:true});}return tx.user.findUnique({where:{id},select:userSelect});});
   res.json(updated);
+});
+app.patch("/api/users/:id/executor",auth,allow(Role.ADMIN,Role.MANAGER),async(req,res)=>{
+  const id=routeParam(req.params.id);const parsed=z.object({isExecutor:z.boolean()}).strict().safeParse(req.body);
+  if(!parsed.success)return res.status(400).json({error:"Invalid executor setting"});
+  const ids=await visibleUserIds(req.user!);if(ids&&!ids.includes(id))return res.status(403).json({error:"Forbidden"});
+  const target=await prisma.user.findFirst({where:{id,deletedAt:null}});if(!target)return res.status(404).json({error:"User not found"});
+  if(target.role!==Role.EMPLOYEE)return res.status(400).json({error:"Managers and administrators are always executors"});
+  res.json(await prisma.user.update({where:{id},data:{isExecutor:parsed.data.isExecutor},select:userSelect}));
 });
 app.delete("/api/users/:id",auth,allow(Role.ADMIN),async(req,res)=>{
   const id=routeParam(req.params.id); if(id===req.user!.id)return res.status(400).json({error:"Не можна видалити власний обліковий запис"});
@@ -371,15 +390,31 @@ app.post("/api/customers",auth,allow(Role.ADMIN,Role.MANAGER),async(req,res)=>{
   if(!await prisma.workGroup.findUnique({where:{id:groupId}}))return res.status(400).json({error:"Unknown group"});
   const existing=await prisma.user.findFirst({where:{name:{equals:name,mode:"insensitive"},position:{equals:position,mode:"insensitive"},deletedAt:null,groups:{some:{groupId}}},select:userSelect});
   if(existing)return res.json(existing);
-  res.status(201).json(await prisma.user.create({data:{name,position,role:Role.EMPLOYEE,loginDisabled:true,mustChangePassword:false,passwordHash:await bcrypt.hash(randomBytes(32).toString("hex"),12),groups:{create:{groupId}}},select:userSelect}));
+  res.status(201).json(await prisma.user.create({data:{name,position,role:Role.EMPLOYEE,isExecutor:false,loginDisabled:true,mustChangePassword:false,passwordHash:await bcrypt.hash(randomBytes(32).toString("hex"),12),groups:{create:{groupId}}},select:userSelect}));
 });
 
 app.get("/api/groups",auth,async(req,res)=>{
-  if(req.user!.role===Role.ADMIN)return res.json(await prisma.workGroup.findMany({include:{members:{include:{user:{select:{id:true,name:true,username:true,position:true,role:true,active:true,loginDisabled:true}}}}},orderBy:{name:"asc"}}));
-  const gids=await groupIdsForUser(req.user!.id);res.json(await prisma.workGroup.findMany({where:{id:{in:gids}},include:{members:{include:{user:{select:{id:true,name:true,username:true,position:true,role:true,active:true,loginDisabled:true}}}}},orderBy:{name:"asc"}}));
+  if(req.user!.role===Role.ADMIN)return res.json(await prisma.workGroup.findMany({include:{members:{include:{user:{select:{id:true,name:true,username:true,position:true,role:true,active:true,loginDisabled:true,isExecutor:true}}}}},orderBy:{name:"asc"}}));
+  const gids=await groupIdsForUser(req.user!.id);res.json(await prisma.workGroup.findMany({where:{id:{in:gids}},include:{members:{include:{user:{select:{id:true,name:true,username:true,position:true,role:true,active:true,loginDisabled:true,isExecutor:true}}}}},orderBy:{name:"asc"}}));
 });
-app.post("/api/groups",auth,allow(Role.ADMIN),async(req,res)=>{const parsed=z.object({name:z.string().trim().min(2).max(100)}).safeParse(req.body);if(!parsed.success)return res.status(400).json({error:"Вкажіть назву групи"});try{res.status(201).json(await prisma.workGroup.create({data:{name:parsed.data.name}}))}catch{return res.status(409).json({error:"Група з такою назвою вже існує"})}});
-app.patch("/api/groups/:id",auth,allow(Role.ADMIN),async(req,res)=>{const id=routeParam(req.params.id);const parsed=z.object({name:z.string().trim().min(2).max(100)}).safeParse(req.body);if(!parsed.success)return res.status(400).json({error:"Вкажіть назву групи"});res.json(await prisma.workGroup.update({where:{id},data:{name:parsed.data.name}}))});
+app.post("/api/groups",auth,allow(Role.ADMIN,Role.MANAGER),async(req,res)=>{
+  const parsed=z.object({name:z.string().trim().min(2).max(100)}).safeParse(req.body);
+  if(!parsed.success)return res.status(400).json({error:"Вкажіть назву групи"});
+  const actor=req.user!;
+  try{
+    const group=await prisma.workGroup.create({data:{name:parsed.data.name,...(actor.role===Role.MANAGER?{members:{create:{userId:actor.id}}}:{})}});
+    res.status(201).json(group);
+  }catch{return res.status(409).json({error:"Група з такою назвою вже існує"})}
+});
+app.patch("/api/groups/:id",auth,allow(Role.ADMIN,Role.MANAGER),async(req,res)=>{
+  const id=routeParam(req.params.id);
+  const parsed=z.object({name:z.string().trim().min(2).max(100)}).safeParse(req.body);
+  if(!parsed.success)return res.status(400).json({error:"Вкажіть назву групи"});
+  const actor=req.user!;
+  if(actor.role===Role.MANAGER&&!(await groupIdsForUser(actor.id)).includes(id))return res.status(403).json({error:"Forbidden group"});
+  if(!await prisma.workGroup.findUnique({where:{id},select:{id:true}}))return res.status(404).json({error:"Group not found"});
+  try{res.json(await prisma.workGroup.update({where:{id},data:{name:parsed.data.name}}))}catch{return res.status(409).json({error:"Група з такою назвою вже існує"})}
+});
 app.delete("/api/groups/:id",auth,allow(Role.ADMIN),async(req,res)=>{const id=routeParam(req.params.id);await prisma.workGroup.delete({where:{id}});res.json({ok:true})});
 
 
@@ -399,6 +434,34 @@ app.get("/api/history",auth,async(req,res)=>{
   res.json(rows);
 });
 
+// Reports follow the same access rules as active work and archived history.
+app.get("/api/reports/options",auth,allow(Role.ADMIN,Role.MANAGER),async(req,res)=>{
+  const ids=await visibleUserIds(req.user!);
+  const people=await prisma.user.findMany({where:ids?{id:{in:ids}}:{},select:{...customerSelect,loginDisabled:true},orderBy:{name:"asc"}});
+  const groupIds=ids===null?null:await groupIdsForUser(req.user!.id);
+  const groups=await prisma.workGroup.findMany({where:groupIds===null?{}:{id:{in:groupIds}},select:{id:true,name:true},orderBy:{name:"asc"}});
+  const taskCategories=await prisma.taskCategory.findMany({select:{id:true,name:true},orderBy:{name:"asc"}});
+  res.json({people,groups,taskCategories});
+});
+app.get("/api/reports",auth,allow(Role.ADMIN,Role.MANAGER),async(req,res)=>{
+  const p=z.object({from:z.iso.datetime(),to:z.iso.datetime(),customerId:z.string().optional(),customerGroup:z.string().optional(),position:z.string().optional(),assigneeId:z.string().optional(),assigneeGroup:z.string().optional(),taskCategoryId:z.string().optional(),status:z.enum(["COMPLETED","NOT_COMPLETED","POSTPONED","SCHEDULED","DEFERRED"]).optional()}).safeParse(req.query);
+  if(!p.success)return res.status(400).json({error:"Invalid report filters"});
+  const f=p.data,from=new Date(f.from),to=new Date(f.to);
+  if(from>=to)return res.status(400).json({error:"Invalid report date range"});
+  const cutoff=new Date();cutoff.setMonth(cutoff.getMonth()-1);
+  const archived:Prisma.ChecklistWhereInput={OR:[{status:ChecklistStatus.COMPLETED,completedAt:{lte:cutoff}},{status:ChecklistStatus.OVERDUE,dueDate:{lte:cutoff}}]};
+  const scope:Prisma.ChecklistWhereInput={OR:[{AND:[await checklistWhereForUser(req.user!),{NOT:archived}]},{AND:[historyWhereForUser(req.user!),archived]}]};
+  const conditions:Prisma.ChecklistWhereInput[]=[scope,{createdAt:{gte:from,lt:to}}];
+  if(f.taskCategoryId)conditions.push({taskCategoryId:f.taskCategoryId});
+  if(f.customerId||f.customerGroup||f.position)conditions.push({customer:{is:{...(f.customerId?{id:f.customerId}:{}),...(f.customerGroup?{groups:{some:{groupId:f.customerGroup}}}:{}),...(f.position?{position:f.position}:{})}}});
+  if(f.assigneeId||f.assigneeGroup){
+    const person:Prisma.UserWhereInput={...(f.assigneeId?{id:f.assigneeId}:{}),...(f.assigneeGroup?{groups:{some:{groupId:f.assigneeGroup}}}:{})};
+    conditions.push({OR:[{assignments:{some:{user:person}}},{assignments:{none:{}},assignee:person}]});
+  }
+  const rows=await prisma.checklist.findMany({where:{AND:conditions},select:{id:true,createdAt:true,type:true,title:true,description:true,status:true,customer:{select:customerSelect},assignee:{select:customerSelect},assignments:{select:{user:{select:customerSelect}},orderBy:{assignedAt:"asc"}},postponeRequests:{where:{status:PostponeStatus.APPROVED},select:{id:true},take:1}},orderBy:[{createdAt:"desc"},{id:"asc"}]});
+  res.json(rows.map(w=>({id:w.id,date:w.createdAt,type:w.type,title:w.title,description:w.description,customer:w.customer,assignees:w.assignments.length?w.assignments.map(a=>a.user):[w.assignee],status:w.status===ChecklistStatus.COMPLETED?"COMPLETED":w.status===ChecklistStatus.SCHEDULED?"SCHEDULED":w.status===ChecklistStatus.DEFERRED?"DEFERRED":w.postponeRequests.length?"POSTPONED":"NOT_COMPLETED"})).filter(w=>!f.status||w.status===f.status));
+});
+
 app.get("/api/checklists/:id",auth,async(req,res)=>{
   const id=routeParam(req.params.id);
   if(!(await canReadChecklist(id,req.user!)))return res.status(403).json({error:"Forbidden"});
@@ -411,9 +474,47 @@ app.get("/api/checklists/:id",auth,async(req,res)=>{
   res.json(c);
 });
 
+async function validTaskCategory(id:string|null|undefined){return !id || !!await prisma.taskCategory.findUnique({where:{id},select:{id:true}})}
+app.get("/api/task-categories",auth,allow(Role.ADMIN,Role.MANAGER),async(_req,res)=>{
+  res.json(await prisma.taskCategory.findMany({orderBy:{name:"asc"},select:{id:true,name:true,_count:{select:{works:true,templates:true}}}}));
+});
+app.post("/api/task-categories",auth,allow(Role.ADMIN,Role.MANAGER),async(req,res)=>{
+  const parsed=z.object({name:z.string().trim().min(1).max(120)}).safeParse(req.body);
+  if(!parsed.success)return res.status(400).json({error:"Invalid task category name"});
+  const name=parsed.data.name.normalize("NFC").replace(/\s+/g," ");
+  const normalizedName=name.toLowerCase();
+  const row=await prisma.taskCategory.upsert({where:{normalizedName},update:{},create:{name,normalizedName},select:{id:true,name:true}});
+  res.json(row);
+});
+
+app.patch("/api/task-categories/:id",auth,allow(Role.ADMIN,Role.MANAGER),async(req,res)=>{
+  const parsed=z.object({name:z.string().trim().min(1).max(120)}).safeParse(req.body);
+  if(!parsed.success)return res.status(400).json({error:"Invalid task category name"});
+  const name=parsed.data.name.normalize("NFC").replace(/\s+/g," ");
+  try{const row=await prisma.taskCategory.update({where:{id:routeParam(req.params.id)},data:{name,normalizedName:name.toLowerCase()},select:{id:true,name:true}});res.json(row)}catch(e:any){if(e.code==="P2002")return res.status(409).json({error:"Task type already exists"});if(e.code==="P2025")return res.status(404).json({error:"Task type not found"});throw e;}
+});
+app.delete("/api/task-categories/:id",auth,allow(Role.ADMIN,Role.MANAGER),async(req,res)=>{
+  try{
+    const result=await prisma.$transaction(async(tx)=>{
+      const id=routeParam(req.params.id);
+      // Lock the referenced row so concurrent foreign-key assignments cannot slip past the usage check.
+      const locked=await tx.$queryRaw<{id:string}[]>`SELECT id FROM "TaskCategory" WHERE id = ${id} FOR UPDATE`;
+      if(!locked.length)return "missing";
+      const works=await tx.checklist.count({where:{taskCategoryId:id}});
+      const templates=await tx.workTemplate.count({where:{taskCategoryId:id}});
+      if(works+templates>0)return "used";
+      await tx.taskCategory.delete({where:{id}});return "deleted";
+    });
+    if(result==="missing")return res.status(404).json({error:"Task type not found"});
+    if(result==="used")return res.status(409).json({error:"Task type is in use"});
+    res.json({ok:true});
+  }catch(e:any){if(e.code==="P2003")return res.status(409).json({error:"Task type is in use"});if(e.code==="P2025")return res.status(404).json({error:"Task type not found"});throw e;}
+});
+
 const workSchema=z.object({
+  taskCategoryId:z.string().min(1).nullable().optional(),
   customerId:z.string().min(1).nullable().optional(),
-  type:z.nativeEnum(WorkType).default(WorkType.CHECKLIST),title:z.string().trim().min(3),description:z.string().optional(),deferred:z.boolean().optional().default(false),startDate:z.string().datetime().nullable().optional(),dueDate:z.string().datetime().nullable().optional(),assigneeIds:z.array(z.string().min(1)).max(100).default([]),groupIds:z.array(z.string().min(1)).max(50).optional().default([]),recurrence:z.nativeEnum(Recurrence).default(Recurrence.NONE),recurrenceDays:z.number().int().min(1).max(365).nullable().optional(),
+  type:z.nativeEnum(WorkType).default(WorkType.CHECKLIST),title:z.string().trim().min(3),description:z.string().optional(),deferred:z.boolean().optional().default(false),scheduled:z.boolean().optional().default(false),startDate:z.string().datetime().nullable().optional(),dueDate:z.string().datetime().nullable().optional(),assigneeIds:z.array(z.string().min(1)).max(100).default([]),groupIds:z.array(z.string().min(1)).max(50).optional().default([]),recurrence:z.nativeEnum(Recurrence).default(Recurrence.NONE),recurrenceDays:z.number().int().min(1).max(365).nullable().optional(),
   items:z.array(z.object({id:z.string().optional(),title:z.string().trim().min(1),description:z.string().optional(),requiresPhoto:z.boolean().default(false)})).optional().default([])
 });
 
@@ -421,14 +522,15 @@ app.post("/api/checklists",auth,allow(Role.ADMIN,Role.MANAGER),async(req,res)=>{
   const parsed=workSchema.safeParse(req.body); if(!parsed.success)return res.status(400).json({error:"Некоректні дані",details:parsed.error.flatten()});
   if(parsed.data.type===WorkType.CHECKLIST&&parsed.data.items.length<1)return res.status(400).json({error:"Чекліст повинен містити хоча б один пункт"});
   if(parsed.data.recurrence===Recurrence.CUSTOM_DAYS&&!parsed.data.recurrenceDays)return res.status(400).json({error:"Вкажіть кількість днів для повторення"});
-  if(!parsed.data.deferred&&(!parsed.data.startDate||!parsed.data.dueDate))return res.status(400).json({error:"Вкажіть дату початку та термін виконання"});
-  if(!parsed.data.deferred&&new Date(parsed.data.dueDate!)<=new Date(parsed.data.startDate!))return res.status(400).json({error:"Термін виконання має бути пізніше дати початку"});
+  if(!parsed.data.deferred&&!parsed.data.scheduled&&(!parsed.data.startDate||!parsed.data.dueDate))return res.status(400).json({error:"Вкажіть дату початку та термін виконання"});
+  if(!parsed.data.deferred&&!parsed.data.scheduled&&new Date(parsed.data.dueDate!)<=new Date(parsed.data.startDate!))return res.status(400).json({error:"Термін виконання має бути пізніше дати початку"});
+  if(!await validTaskCategory(parsed.data.taskCategoryId))return res.status(400).json({error:"Invalid task category"});
   if(!await customerAllowed(req.user!,parsed.data.customerId))return res.status(403).json({error:"Forbidden customer"});
-  const {items,assigneeIds,groupIds,deferred,...data}=parsed.data;
+  const {items,assigneeIds,groupIds,deferred,scheduled,...data}=parsed.data;
   let uniqueAssigneeIds:string[]; try{uniqueAssigneeIds=await expandAssignees(req.user!,assigneeIds,groupIds)}catch{return res.status(403).json({error:"Немає доступу до вибраної групи"})} if(!uniqueAssigneeIds.length)return res.status(400).json({error:"Додайте виконавця або групу"}); if(!(await assertAssignableUsers(req.user!,uniqueAssigneeIds)))return res.status(403).json({error:"Менеджер може призначати лише користувачів своїх груп"});
-  const startDate=deferred?null:new Date(data.startDate!); const dueDate=deferred?null:new Date(data.dueDate!);
-  const row=await prisma.checklist.create({data:{...data,startDate,dueDate,status:deferred?ChecklistStatus.DEFERRED:isFutureStartDay(startDate!)?ChecklistStatus.SCHEDULED:ChecklistStatus.OPEN,assigneeId:uniqueAssigneeIds[0],createdById:req.user!.id,assignments:{create:uniqueAssigneeIds.map(userId=>({userId}))},items:data.type===WorkType.CHECKLIST?{create:items.map((i,idx)=>({title:i.title,description:i.description,requiresPhoto:i.requiresPhoto,sortOrder:idx}))}:undefined},include:listInclude});
-  void notifyUsers(uniqueAssigneeIds,`📌 CheckFlow: вам призначено ${row.type===WorkType.TASK?"завдання":"чекліст"} «${row.title}». ${row.dueDate?`Термін: ${formatUaDate(row.dueDate)}.`:"Запис відкладено без терміну."}`);
+  if(deferred&&scheduled)return res.status(400).json({error:"Choose one date mode"}); const startDate=deferred||scheduled?null:new Date(data.startDate!); const dueDate=deferred||scheduled?null:new Date(data.dueDate!);
+  const row=await prisma.checklist.create({data:{...data,startDate,dueDate,status:scheduled?ChecklistStatus.SCHEDULED:deferred?ChecklistStatus.DEFERRED:isFutureStartDay(startDate!)?ChecklistStatus.SCHEDULED:ChecklistStatus.OPEN,assigneeId:uniqueAssigneeIds[0],createdById:req.user!.id,assignments:{create:uniqueAssigneeIds.map(userId=>({userId}))},items:data.type===WorkType.CHECKLIST?{create:items.map((i,idx)=>({title:i.title,description:i.description,requiresPhoto:i.requiresPhoto,sortOrder:idx}))}:undefined},include:listInclude});
+  void notifyUsers(uniqueAssigneeIds,`📌 CheckFlow: вам призначено ${row.type===WorkType.TASK?"завдання":"чекліст"} «${row.title}». ${row.dueDate?`Термін: ${formatUaDate(row.dueDate)}.`:scheduled?"Запис заплановано без дат.":"Запис відкладено без терміну."}`);
   res.status(201).json(row);
 });
 
@@ -436,13 +538,13 @@ app.patch("/api/checklists/:id",auth,allow(Role.ADMIN,Role.MANAGER),async(req,re
   const id=routeParam(req.params.id); const existing=await prisma.checklist.findUnique({where:{id},include:{items:true}}); if(!existing)return res.status(404).json({error:"Не знайдено"});
   if(!(await userCanAccessChecklist(id,req.user!)))return res.status(403).json({error:"Forbidden"});
   const parsed=workSchema.partial().safeParse(req.body); if(!parsed.success)return res.status(400).json({error:"Некоректні дані",details:parsed.error.flatten()});
-  const data=parsed.data; if(data.customerId!==existing.customerId&&!await customerAllowed(req.user!,data.customerId))return res.status(403).json({error:"Forbidden customer"}); const type=data.type??existing.type;
+  const data=parsed.data; if(!await validTaskCategory(data.taskCategoryId))return res.status(400).json({error:"Invalid task category"}); if(data.customerId!==existing.customerId&&!await customerAllowed(req.user!,data.customerId))return res.status(403).json({error:"Forbidden customer"}); const type=data.type??existing.type;
   const effectiveRecurrence=data.recurrence??existing.recurrence; const effectiveRecurrenceDays=data.recurrenceDays!==undefined?data.recurrenceDays:existing.recurrenceDays;
   if(effectiveRecurrence===Recurrence.CUSTOM_DAYS&&!effectiveRecurrenceDays)return res.status(400).json({error:"Вкажіть кількість днів для повторення"});
   if(type===WorkType.CHECKLIST&&data.items&&data.items.length<1)return res.status(400).json({error:"Чекліст повинен містити хоча б один пункт"});
-  const deferred=data.deferred===true; const effectiveStart=deferred?null:(data.startDate?new Date(data.startDate):existing.startDate); const effectiveDue=deferred?null:(data.dueDate?new Date(data.dueDate):existing.dueDate);
-  if(!deferred&&(!effectiveStart||!effectiveDue))return res.status(400).json({error:"Вкажіть дату початку та термін виконання"});
-  if(!deferred&&effectiveDue!<=effectiveStart!)return res.status(400).json({error:"Термін виконання має бути пізніше дати початку"});
+  const deferred=data.deferred??(data.scheduled===undefined&&existing.status===ChecklistStatus.DEFERRED); const scheduled=data.scheduled??(data.deferred===undefined&&existing.status===ChecklistStatus.SCHEDULED&&!existing.startDate); if(deferred&&scheduled)return res.status(400).json({error:"Choose one date mode"}); const undated=deferred||scheduled; const effectiveStart=undated?null:(data.startDate?new Date(data.startDate):existing.startDate); const effectiveDue=undated?null:(data.dueDate?new Date(data.dueDate):existing.dueDate);
+  if(!undated&&(!effectiveStart||!effectiveDue))return res.status(400).json({error:"Вкажіть дату початку та термін виконання"});
+  if(!undated&&effectiveDue!<=effectiveStart!)return res.status(400).json({error:"Термін виконання має бути пізніше дати початку"});
   let effectiveAssigneeIds:string[]|undefined;
   if(data.assigneeIds||data.groupIds){try{effectiveAssigneeIds=await expandAssignees(req.user!,data.assigneeIds||[],data.groupIds||[])}catch{return res.status(403).json({error:"Немає доступу до вибраної групи"})}if(!effectiveAssigneeIds.length)return res.status(400).json({error:"Додайте виконавця або групу"});if(!(await assertAssignableUsers(req.user!,effectiveAssigneeIds)))return res.status(403).json({error:"Менеджер може призначати лише користувачів своїх груп"});}
   const result=await prisma.$transaction(async tx=>{
@@ -460,9 +562,9 @@ app.patch("/api/checklists/:id",auth,allow(Role.ADMIN,Role.MANAGER),async(req,re
       }
     }
     if(type===WorkType.TASK&&existing.items.length) await tx.checklistItem.deleteMany({where:{checklistId:id}});
-    const {items,assigneeIds,groupIds,deferred:deferredFlag,...meta}=data;
+    const {items,assigneeIds,groupIds,deferred:deferredFlag,scheduled:scheduledFlag,...meta}=data;
     const primaryAssigneeId=effectiveAssigneeIds?.[0];
-    return tx.checklist.update({where:{id},data:{...meta,assigneeId:primaryAssigneeId,startDate:deferred?null:(meta.startDate?new Date(meta.startDate):undefined),dueDate:deferred?null:(meta.dueDate?new Date(meta.dueDate):undefined),status:deferred?ChecklistStatus.DEFERRED:undefined,completedAt:deferred?null:undefined},include:detailInclude});
+    return tx.checklist.update({where:{id},data:{...meta,assigneeId:primaryAssigneeId,startDate:effectiveStart,dueDate:effectiveDue,status:scheduled?ChecklistStatus.SCHEDULED:deferred?ChecklistStatus.DEFERRED:(!existing.startDate||existing.status===ChecklistStatus.DEFERRED)?ChecklistStatus.OPEN:undefined,completedAt:undated?null:undefined},include:detailInclude});
   });
   await refreshOneStatus(id); res.json(result);
 });
@@ -485,9 +587,10 @@ app.post("/api/checklists/:id/board-state",auth,async(req,res)=>{
   const id=routeParam(req.params.id); const c=await prisma.checklist.findUnique({where:{id}}); if(!c)return res.status(404).json({error:"Не знайдено"});
   if(!(await userCanAccessChecklist(id,req.user!)))return res.status(403).json({error:"Forbidden"});
   const target=parsed.data.status as ChecklistStatus;
+  if(target===ChecklistStatus.SCHEDULED){return res.json(await prisma.checklist.update({where:{id},data:{status:target,startDate:null,dueDate:null,completedAt:null}}));}
   if(target===ChecklistStatus.DEFERRED){const updated=await prisma.checklist.update({where:{id},data:{status:ChecklistStatus.DEFERRED,startDate:null,dueDate:null,completedAt:null}});return res.json(updated);}
   if(target===ChecklistStatus.COMPLETED){const updated=await prisma.checklist.update({where:{id},data:{status:ChecklistStatus.COMPLETED,completedAt:new Date()}});await createNextOccurrence(id);return res.json(updated);}
-  if((c.status===ChecklistStatus.OVERDUE||c.status===ChecklistStatus.DEFERRED)&&target===ChecklistStatus.OPEN){
+  if((c.status===ChecklistStatus.OVERDUE||c.status===ChecklistStatus.DEFERRED||!c.startDate||!c.dueDate)&&target===ChecklistStatus.OPEN){
     if(!parsed.data.startDate||!parsed.data.dueDate)return res.status(409).json({error:"DATES_REQUIRED"});
     const startDate=new Date(parsed.data.startDate),dueDate=new Date(parsed.data.dueDate);
     if(dueDate<=startDate)return res.status(400).json({error:"Термін виконання має бути пізніше дати початку"});
@@ -603,7 +706,7 @@ app.post("/api/postpone-requests/:id/decision",auth,allow(Role.ADMIN,Role.MANAGE
       const newDate=new Date(parsed.data.newDueDate!);
       const current=await tx.checklist.findUnique({where:{id:request.checklistId},select:{startDate:true}});
       await tx.checklist.update({where:{id:request.checklistId},data:{dueDate:newDate,status:current?.startDate&&isFutureStartDay(current.startDate)?ChecklistStatus.SCHEDULED:ChecklistStatus.OPEN}});
-      const formatted=new Intl.DateTimeFormat("uk-UA",{day:"2-digit",month:"2-digit",year:"numeric",hour:"2-digit",minute:"2-digit",timeZone:"Europe/Kyiv"}).format(newDate);
+      const formatted=new Intl.DateTimeFormat("uk-UA",{day:"2-digit",month:"2-digit",year:"numeric",hour:"2-digit",minute:"2-digit",timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone}).format(newDate);
       const note=parsed.data.note?.trim();
       await tx.comment.create({data:{checklistId:request.checklistId,authorId:req.user!.id,text:`Було відтерміновано до ${formatted}${note?`. Коментар: ${note}`:""}`}});
     }
@@ -619,38 +722,31 @@ app.post("/api/postpone-requests/:id/decision",auth,allow(Role.ADMIN,Role.MANAGE
 });
 
 
-function rangeForPeriod(period:string,anchorText?:string){
-  const anchor=anchorText?new Date(anchorText):new Date(); if(Number.isNaN(anchor.getTime()))return null;
-  const start=new Date(anchor),end=new Date(anchor);
-  if(period==="day"){start.setHours(0,0,0,0);end.setHours(23,59,59,999)}
-  else if(period==="week"){const day=(start.getDay()+6)%7;start.setDate(start.getDate()-day);start.setHours(0,0,0,0);end.setTime(start.getTime()+7*86400000-1)}
-  else if(period==="year"){start.setMonth(0,1);start.setHours(0,0,0,0);end.setFullYear(start.getFullYear()+1);end.setTime(end.getTime()-1)}
-  else {start.setDate(1);start.setHours(0,0,0,0);end.setMonth(start.getMonth()+1,1);end.setTime(end.getTime()-1)}
-  return {start,end};
-}
-function bucketKey(date:Date,period:string){
-  if(period==="day")return new Intl.DateTimeFormat("uk-UA",{hour:"2-digit",minute:"2-digit",hour12:false,timeZone:"Europe/Kyiv"}).format(date);
-  if(period==="week")return new Intl.DateTimeFormat("uk-UA",{weekday:"short",day:"2-digit",month:"2-digit",timeZone:"Europe/Kyiv"}).format(date);
-  if(period==="year")return new Intl.DateTimeFormat("uk-UA",{month:"short",timeZone:"Europe/Kyiv"}).format(date);
-  return new Intl.DateTimeFormat("uk-UA",{day:"2-digit",month:"2-digit",timeZone:"Europe/Kyiv"}).format(date);
+function bucketKey(date:Date,period:string,timeZone:string){
+  if(period==="day")return new Intl.DateTimeFormat("uk-UA",{hour:"2-digit",minute:"2-digit",hour12:false,timeZone}).format(date);
+  if(period==="week")return new Intl.DateTimeFormat("uk-UA",{weekday:"short",day:"2-digit",month:"2-digit",timeZone}).format(date);
+  if(period==="year")return new Intl.DateTimeFormat("uk-UA",{month:"short",timeZone}).format(date);
+  return new Intl.DateTimeFormat("uk-UA",{day:"2-digit",month:"2-digit",timeZone}).format(date);
 }
 app.get("/api/efficiency",auth,async(req,res)=>{
-  const period=["day","week","month","year"].includes(String(req.query.period))?String(req.query.period):"month"; const range=rangeForPeriod(period,typeof req.query.anchor==="string"?req.query.anchor:undefined);if(!range)return res.status(400).json({error:"Некоректний період"});
+  const period=["day","week","month","year"].includes(String(req.query.period))?String(req.query.period):"month"; const timeZone=validEfficiencyZone(req.query.timeZone); const range=rangeForPeriod(period,typeof req.query.anchor==="string"?req.query.anchor:undefined,timeZone);if(!range)return res.status(400).json({error:"Некоректний період"});
   const visible=await visibleUserIds(req.user!); let ids=visible===null?undefined:visible; const requested=typeof req.query.userId==="string"?req.query.userId:"";
   if(req.user!.role===Role.EMPLOYEE)ids=[req.user!.id]; else if(requested&&requested!=="ALL"){if(ids&&!ids.includes(requested))return res.status(403).json({error:"Forbidden"});ids=[requested]}
-  const users=await prisma.user.findMany({where:{deletedAt:null,role:{in:[Role.EMPLOYEE,Role.MANAGER]},...(ids?{id:{in:ids}}:{})},select:{id:true,name:true,position:true,role:true},orderBy:{name:"asc"}});
-  const userIds=users.map(u=>u.id); const rows=await prisma.checklist.findMany({where:{assignments:{some:{userId:{in:userIds}}},OR:[{completedAt:{gte:range.start,lte:range.end}},{dueDate:{gte:range.start,lte:range.end}}]},select:{id:true,title:true,type:true,status:true,startDate:true,dueDate:true,completedAt:true,assignments:{select:{userId:true}}}});
+  const users=await prisma.user.findMany({where:{deletedAt:null,role:{in:[Role.EMPLOYEE,Role.MANAGER]},...executorWhere,...(ids?{id:{in:ids}}:{})},select:{id:true,name:true,position:true,role:true},orderBy:{name:"asc"}});
+  const userIds=users.map(u=>u.id); const rows=await prisma.checklist.findMany({where:{assignments:{some:{userId:{in:userIds}}},OR:[{completedAt:{gte:range.start,lt:range.end}},{dueDate:{gte:range.start,lt:range.end}}]},select:{id:true,title:true,type:true,status:true,startDate:true,dueDate:true,completedAt:true,assignments:{select:{userId:true}}}});
   const summary=users.map(u=>{const mine=rows.filter(r=>r.assignments.some(a=>a.userId===u.id));const completed=mine.filter(r=>r.status===ChecklistStatus.COMPLETED&&r.completedAt);const overdue=mine.filter(r=>r.status===ChecklistStatus.OVERDUE);const durations=completed.filter(r=>r.startDate&&r.completedAt).map(r=>(r.completedAt!.getTime()-r.startDate!.getTime())/3600000);const onTime=completed.filter(r=>r.completedAt&&r.dueDate&&r.completedAt<=r.dueDate).length;return {...u,total:mine.length,completed:completed.length,overdue:overdue.length,onTimeRate:completed.length?Math.round(onTime/completed.length*100):0,completionRate:mine.length?Math.round(completed.length/mine.length*100):0,avgHours:durations.length?Math.round(durations.reduce((a,b)=>a+b,0)/durations.length*10)/10:0}});
-  const allForTrend=rows; const map=new Map<string,{label:string;completed:number;overdue:number}>(); for(const r of allForTrend){const d=r.completedAt||r.dueDate;if(!d)continue;const label=bucketKey(d,period);const item=map.get(label)||{label,completed:0,overdue:0};if(r.status===ChecklistStatus.COMPLETED)item.completed++;if(r.status===ChecklistStatus.OVERDUE)item.overdue++;map.set(label,item)}
+  const allForTrend=rows; const map=new Map<string,{label:string;completed:number;overdue:number}>(); for(const r of allForTrend){const d=r.completedAt||r.dueDate;if(!d)continue;const label=bucketKey(d,period,timeZone);const item=map.get(label)||{label,completed:0,overdue:0};if(r.status===ChecklistStatus.COMPLETED)item.completed++;if(r.status===ChecklistStatus.OVERDUE)item.overdue++;map.set(label,item)}
   const trend=period==="day"?Array.from({length:24},(_,hour)=>({label:`${String(hour).padStart(2,"0")}:00`,completed:0,overdue:0})): [...map.values()];
   if(period==="day"){
-    for(const r of allForTrend){const date=r.status===ChecklistStatus.COMPLETED?r.completedAt:r.status===ChecklistStatus.OVERDUE?r.dueDate:null;if(!date)continue;const hour=Number(new Intl.DateTimeFormat("en-GB",{hour:"2-digit",hourCycle:"h23",timeZone:"Europe/Kyiv"}).format(date));if(Number.isInteger(hour)&&hour>=0&&hour<24){if(r.status===ChecklistStatus.COMPLETED)trend[hour].completed++;else if(r.status===ChecklistStatus.OVERDUE)trend[hour].overdue++;}}
+    for(const r of allForTrend){const date=r.status===ChecklistStatus.COMPLETED?r.completedAt:r.status===ChecklistStatus.OVERDUE?r.dueDate:null;if(!date)continue;const hour=Number(new Intl.DateTimeFormat("en-GB",{hour:"2-digit",hourCycle:"h23",timeZone}).format(date));if(Number.isInteger(hour)&&hour>=0&&hour<24){if(r.status===ChecklistStatus.COMPLETED)trend[hour].completed++;else if(r.status===ChecklistStatus.OVERDUE)trend[hour].overdue++;}}
   }
-  res.json({period,start:range.start,end:range.end,summary,trend,timeline:rows.map(r=>({id:r.id,title:r.title,type:r.type,status:r.status,dueDate:r.dueDate,completedAt:r.completedAt}))});
+  res.json({period,start:range.start,end:range.end,boundaries:range.boundaries,serverNow:new Date().toISOString(),timeZone,summary,trend,timeline:rows.map(r=>({id:r.id,title:r.title,type:r.type,status:r.status,dueDate:r.dueDate,completedAt:r.completedAt}))});
 });
 
 
 const templateSchema=z.object({
+  dateMode:z.enum(["DATED","DEFERRED","SCHEDULED"]).default("DATED"),
+  taskCategoryId:z.string().min(1).nullable().optional(),
   customerId:z.string().min(1).nullable().optional(),
   name:z.string().trim().min(2).max(120),
   type:z.nativeEnum(WorkType),
@@ -663,7 +759,7 @@ const templateSchema=z.object({
 });
 
 app.get("/api/templates",auth,allow(Role.ADMIN,Role.MANAGER),async(_req,res)=>{
-  res.json(await prisma.workTemplate.findMany({include:{customer:{select:customerSelect}},orderBy:[{name:"asc"},{updatedAt:"desc"}]}));
+  res.json(await prisma.workTemplate.findMany({include:{taskCategory:true,customer:{select:customerSelect}},orderBy:[{name:"asc"},{updatedAt:"desc"}]}));
 });
 
 app.post("/api/templates",auth,allow(Role.ADMIN,Role.MANAGER),async(req,res)=>{
@@ -671,6 +767,7 @@ app.post("/api/templates",auth,allow(Role.ADMIN,Role.MANAGER),async(req,res)=>{
   if(!parsed.success)return res.status(400).json({error:"Некоректні дані шаблону",details:parsed.error.flatten()});
   if(parsed.data.type===WorkType.CHECKLIST&&parsed.data.items.length<1)return res.status(400).json({error:"Шаблон чекліста повинен містити хоча б один пункт"});
   if(parsed.data.recurrence===Recurrence.CUSTOM_DAYS&&!parsed.data.recurrenceDays)return res.status(400).json({error:"Вкажіть кількість днів для повторення"});
+  if(!await validTaskCategory(parsed.data.taskCategoryId))return res.status(400).json({error:"Invalid task category"});
   if(!await customerAllowed(req.user!,parsed.data.customerId))return res.status(403).json({error:"Forbidden customer"});
   if(parsed.data.assigneeIds.length&&!await assertAssignableUsers(req.user!,parsed.data.assigneeIds))return res.status(403).json({error:"Invalid assignee"});
   const {assigneeIds,items,...data}=parsed.data;
@@ -684,6 +781,7 @@ app.patch("/api/templates/:id",auth,allow(Role.ADMIN,Role.MANAGER),async(req,res
   const parsed=templateSchema.partial().safeParse(req.body);
   if(!parsed.success)return res.status(400).json({error:"Некоректні дані шаблону",details:parsed.error.flatten()});
   const data=parsed.data;
+  if(!await validTaskCategory(data.taskCategoryId))return res.status(400).json({error:"Invalid task category"});
   if(data.customerId!==existing.customerId&&!await customerAllowed(req.user!,data.customerId))return res.status(403).json({error:"Forbidden customer"});
   const type=data.type??existing.type;
   if(data.assigneeIds?.length&&!await assertAssignableUsers(req.user!,data.assigneeIds))return res.status(403).json({error:"Invalid assignee"});
@@ -693,6 +791,8 @@ app.patch("/api/templates/:id",auth,allow(Role.ADMIN,Role.MANAGER),async(req,res
   const recurrence=data.recurrence??existing.recurrence; const recurrenceDays=data.recurrenceDays!==undefined?data.recurrenceDays:existing.recurrenceDays;
   if(recurrence===Recurrence.CUSTOM_DAYS&&!recurrenceDays)return res.status(400).json({error:"Вкажіть кількість днів для повторення"});
   res.json(await prisma.workTemplate.update({where:{id},data:{
+    ...(data.dateMode!==undefined?{dateMode:data.dateMode}:{}),
+    ...(data.taskCategoryId!==undefined?{taskCategoryId:data.taskCategoryId}:{}),
     ...(data.customerId!==undefined?{customerId:data.customerId}:{}),
     ...(data.name!==undefined?{name:data.name}:{}),
     ...(data.type!==undefined?{type:data.type}:{}),
@@ -718,14 +818,16 @@ app.post("/api/templates/from-checklist/:id",auth,allow(Role.ADMIN,Role.MANAGER)
   const c=await prisma.checklist.findUnique({where:{id},include:{items:true,assignments:true}});
   if(!c)return res.status(404).json({error:"Запис не знайдено"});
   if(!await canReadChecklist(id,req.user!))return res.status(403).json({error:"Forbidden"});
-  const assigneeIds=c.assignments.length?c.assignments.map(a=>a.userId):[c.assigneeId];
+  const previousIds=c.assignments.length?c.assignments.map(a=>a.userId):[c.assigneeId];
+  const eligible=await prisma.user.findMany({where:{id:{in:previousIds},active:true,deletedAt:null,loginDisabled:false,...executorWhere},select:{id:true}});
+  const assigneeIds=previousIds.filter(id=>eligible.some(u=>u.id===id));
   const items=c.type===WorkType.CHECKLIST?c.items.map(i=>({title:i.title,description:i.description||"",requiresPhoto:i.requiresPhoto})):[];
   const name=(typeof req.body?.name==="string"&&req.body.name.trim())?req.body.name.trim():c.title;
   res.status(201).json(await prisma.workTemplate.create({data:{
-    name,customerId:c.customerId,type:c.type,title:c.title,description:c.description,recurrence:c.recurrence,recurrenceDays:c.recurrenceDays,
+    name,dateMode:c.status===ChecklistStatus.DEFERRED?"DEFERRED":c.status===ChecklistStatus.SCHEDULED&&!c.startDate?"SCHEDULED":"DATED",taskCategoryId:c.taskCategoryId,customerId:c.customerId,type:c.type,title:c.title,description:c.description,recurrence:c.recurrence,recurrenceDays:c.recurrenceDays,
     assigneeIds,items,createdById:req.user!.id
   }}));
 });
 
 app.use((err:any,_req:express.Request,res:express.Response,_next:express.NextFunction)=>{console.error(err);res.status(500).json({error:"Internal server error"});});
-ensureBootstrapUser().then(ensureAssignments).then(ensurePostponeAuditComments).then(()=>{app.listen(port,"0.0.0.0",()=>console.log(`CheckFlow API v0.10.27 on :${port}`));void runDeadlineNotifications();setInterval(()=>void runDeadlineNotifications(),60*60*1000)}).catch(e=>{console.error(e);process.exit(1)});
+ensureBootstrapUser().then(initializeExecutorFlags).then(ensureAssignments).then(ensurePostponeAuditComments).then(()=>{app.listen(port,"0.0.0.0",()=>console.log(`CheckFlow API v0.10.38 on :${port}`));void runDeadlineNotifications();setInterval(()=>void runDeadlineNotifications(),60*60*1000)}).catch(e=>{console.error(e);process.exit(1)});
